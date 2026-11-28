@@ -14,6 +14,15 @@ PROTOCOL_VERSION = 1
 _META_RE = re.compile(r"<!--\s*ai-nexus:\s*(\{.*?\})\s*-->", re.DOTALL)
 
 
+def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key: {key}")
+        result[key] = value
+    return result
+
+
 @dataclass(frozen=True)
 class Meta:
     agent: str
@@ -43,13 +52,13 @@ def render_comment(meta: Meta, heading: str, body: str) -> str:
 
 def parse_meta(text: str) -> Meta | None:
     """Return the metadata of a comment, or None when absent or malformed."""
-    match = _META_RE.search(text)
-    if match is None:
+    match = _META_RE.match(text)
+    if match is None or len(_META_RE.findall(text)) != 1:
         return None
     try:
-        data = json.loads(match.group(1))
+        data = json.loads(match.group(1), object_pairs_hook=unique_object)
         return Meta(**data)
-    except (json.JSONDecodeError, TypeError):
+    except (ValueError, TypeError):
         return None
 
 

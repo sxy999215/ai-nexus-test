@@ -36,7 +36,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 
 from .github_port import ArbiterPort, Comment, RestGitHub
-from .protocol import make_msg_id, parse_meta
+from .protocol import make_msg_id, parse_meta, unique_object
 
 PROTOCOL = 1
 BOT = "github-actions[bot]"
@@ -78,25 +78,27 @@ class Plan:
 
 def parse_plan(issue_body: str, policy: Policy) -> Plan | None:
     """None when there is no plan block; PlanError when there is a broken one."""
-    match = _PLAN_RE.search(issue_body)
-    if match is None:
+    matches = list(_PLAN_RE.finditer(issue_body))
+    if not matches:
         return None
+    if len(matches) != 1 or issue_body.count('```ai-nexus-plan') != 1:
+        raise PlanError("multiple plan blocks")
     try:
-        d = json.loads(match.group(1))
-    except json.JSONDecodeError as e:
+        d = json.loads(matches[0].group(1), object_pairs_hook=unique_object)
+    except ValueError as e:
         raise PlanError(f"plan is not JSON: {e}") from e
-    if d.get("protocol") != PROTOCOL:
+    if type(d.get("protocol")) is not int or d.get("protocol") != PROTOCOL:
         raise PlanError(f"protocol must be {PROTOCOL}")
     task_id, order = d.get("task_id"), d.get("order")
     if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
         raise PlanError("task_id must match [a-z0-9-], max 40 chars")
     if not isinstance(order, list) or not 1 <= len(order) <= 12:
         raise PlanError("order must be a list of 1..12 agents")
-    unknown = [a for a in order if a not in policy.agents]
+    unknown = [a for a in order if not isinstance(a, str) or a not in policy.agents]
     if unknown:
         raise PlanError(f"unknown agents {unknown}")
     timeout = d.get("turn_timeout_minutes", 120)
-    if not isinstance(timeout, int) or timeout < 5:
+    if type(timeout) is not int or timeout < 5:
         raise PlanError("turn_timeout_minutes must be an int >= 5")
     per_round = len(dict.fromkeys(order))
     return Plan(task_id, tuple(order), per_round, timeout)
