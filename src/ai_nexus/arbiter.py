@@ -27,6 +27,7 @@ Issue body plan block:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -106,6 +107,7 @@ def parse_plan(issue_body: str, policy: Policy) -> Plan | None:
 class Board:
     ledger: list[tuple[int, str]] = field(default_factory=list)  # (comment_id, created_at)
     rejected: dict[int, str] = field(default_factory=dict)
+    hashes: dict[int, str] = field(default_factory=dict)
 
 
 def find_board(comments: list[Comment]) -> tuple[Comment | None, Board]:
@@ -118,7 +120,8 @@ def find_board(comments: list[Comment]) -> tuple[Comment | None, Board]:
             continue
         d = json.loads(m.group(1))
         return c, Board([(int(i), str(t)) for i, t in d.get("ledger", [])],
-                        {int(k): str(v) for k, v in d.get("rejected", {}).items()})
+                        {int(k): str(v) for k, v in d.get("rejected", {}).items()},
+                        {int(k): str(v) for k, v in d.get("hashes", {}).items()})
     return None, Board()
 
 
@@ -154,9 +157,9 @@ def _reject_reason(plan: Plan, policy: Policy, index: int, c: Comment,
 def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
               issue_created: str, now: datetime, stopped: bool) -> Verdict:
     """Accepted slots in `old` are frozen; only comments newer than the last one are judged."""
-    board = Board(list(old.ledger), dict(old.rejected))
+    board = Board(list(old.ledger), dict(old.rejected), dict(old.hashes))
     last_id = board.ledger[-1][0] if board.ledger else 0
-    for c in comments:
+    for c in sorted({c.id: c for c in comments}.values(), key=lambda c: c.id):
         if c.author == BOT or c.id <= last_id or c.id in board.rejected:
             continue
         meta = parse_meta(c.body)
@@ -167,6 +170,7 @@ def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
             board.rejected[c.id] = reason
             continue
         board.ledger.append((c.id, c.created_at))
+        board.hashes[c.id] = hashlib.sha256(c.body.encode("utf-8")).hexdigest()
     index = len(board.ledger)
     if index >= len(plan.order):
         return Verdict(board, None, "done")
@@ -184,7 +188,8 @@ def _ts(iso: str) -> datetime:
 
 def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
     state = {"ledger": v.board.ledger,
-             "rejected": {str(k): r for k, r in sorted(v.board.rejected.items())}}
+             "rejected": {str(k): r for k, r in sorted(v.board.rejected.items())},
+             "hashes": {str(k): h for k, h in sorted(v.board.hashes.items())}}
     accepted = {cid for cid, _ in v.board.ledger}
     head = {"done": "已结束", "paused": "已暂停（ai-nexus:stop）",
             "stalled": f"超时未发言，等待 {v.next_agent}",
@@ -226,7 +231,56 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         return {"issue": issue, "skipped": f"issue author {info.author} is not trusted"}
 
     comments = gh.comments(issue)
-    board_comment, old = find_board(comments)
+    unique: dict[int, Comment] = {}
+    for c in comments:
+        if c.id in unique and unique[c.id] != c:
+            return {"issue": issue, "halted": "conflicting comment ID"}
+        unique[c.id] = c
+    comments = sorted(unique.values(), key=lambda c: c.id)
+    boards = [c for c in comments if c.author == BOT and c.body.startswith(BOARD_MARK)]
+    if len(boards) > 1:
+        return {"issue": issue, "halted": "multiple boards"}
+    try:
+        board_comment, old = find_board(comments)
+    except (ValueError, TypeError, KeyError):
+        return {"issue": issue, "halted": "invalid board"}
+    if boards and board_comment is None:
+        return {"issue": issue, "halted": "invalid board"}
+    managed = {x for x in info.labels if x.startswith(("status:", "turn:"))}
+    if board_comment is None:
+        rebuilt = arbitrate(plan, policy, comments, Board(), info.created_at, now, False)
+        expected = {"status:done"} if len(rebuilt.board.ledger) >= len(plan.order) else {
+            "status:running", f"turn:{rebuilt.next_agent}"}
+        if managed and rebuilt.board.ledger and managed <= expected:
+            return {"issue": issue, "halted": "board missing"}
+    else:
+        by_id = {c.id: c for c in comments}
+        surviving = [cid for cid, _ in old.ledger if cid in by_id]
+        missing = len(surviving) != len(old.ledger)
+        mismatch = bool(old.hashes) and set(old.hashes) != {cid for cid, _ in old.ledger}
+        mismatch = mismatch or any(cid in old.hashes and old.hashes[cid] !=
+                       hashlib.sha256(by_id[cid].body.encode("utf-8")).hexdigest()
+                       for cid in surviving)
+        # Recompute the visible frozen prefix; deleted entries remain anchored by survivors.
+        if not missing and not mismatch:
+            boundary = old.ledger[-1][0] if old.ledger else 0
+            replay = arbitrate(plan, policy, [c for c in comments if c.id <= boundary],
+                               Board(), info.created_at, now, False)
+            mismatch = replay.board.ledger != old.ledger
+        if mismatch or (missing and not surviving):
+            # Preserve frozen rows when an accepted comment loses its metadata.
+            if mismatch and any(cid in by_id and parse_meta(by_id[cid].body) is None
+                                for cid in surviving):
+                frozen = Verdict(old, plan.order[len(old.ledger)]
+                                 if len(old.ledger) < len(plan.order) else None,
+                                 "running" if len(old.ledger) < len(plan.order) else "done")
+                gh.update_comment(board_comment.id, render_board(plan, frozen, comments))
+            return {"issue": issue, "halted": "ledger integrity fault"}
+    # Upgrade legacy boards with hashes for accepted comments that still exist.
+    by_id = {c.id: c for c in comments}
+    for cid, _ in old.ledger:
+        if cid in by_id and cid not in old.hashes:
+            old.hashes[cid] = hashlib.sha256(by_id[cid].body.encode("utf-8")).hexdigest()
     verdict = arbitrate(plan, policy, comments, old, info.created_at, now,
                         STOP_LABEL in info.labels)
     text = render_board(plan, verdict, comments)
