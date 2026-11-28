@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, UTC
 import pytest
 
 from ai_nexus.arbiter import (
-    BOT, STOP_LABEL, Board, PlanError, Policy, arbitrate, find_board, parse_plan,
+    BOT, STOP_LABEL, Board, Plan, PlanError, Policy, Verdict, arbitrate, find_board, parse_plan,
     render_board, run_issue,
 )
 from ai_nexus.github_port import Comment, FakeGitHub, IssueInfo
@@ -23,8 +23,9 @@ BODY = '''任务
  "turn_timeout_minutes": 60}
 ```
 '''
-PLAN = parse_plan(BODY, POLICY)
-assert PLAN is not None
+parsed_plan = parse_plan(BODY, POLICY)
+assert parsed_plan is not None
+PLAN: Plan = parsed_plan
 SLOTS = [("claude", 1, 1), ("chatgpt", 1, 2), ("claude", 2, 1), ("chatgpt", 2, 2)]
 
 
@@ -40,7 +41,7 @@ def msg(cid: int, agent: str, rnd: int, step: int, author: str = "owner",
 
 
 def judge(comments: list[Comment], old: Board | None = None, policy: Policy = POLICY,
-          minute: int = 1, stopped: bool = False):  # type: ignore[no-untyped-def]
+          minute: int = 1, stopped: bool = False) -> Verdict:
     return arbitrate(PLAN, policy, comments, old or Board(), ts(0),
                      T0 + timedelta(minutes=minute), stopped)
 
@@ -172,7 +173,7 @@ def fake(*comments: Comment, author: str = "owner", state: str = "open") -> Fake
     return gh
 
 
-def run(gh: FakeGitHub, minute: int = 1):  # type: ignore[no-untyped-def]
+def run(gh: FakeGitHub, minute: int = 1) -> dict[str, object]:
     return run_issue(gh, 4, POLICY, T0 + timedelta(minutes=minute))
 
 
@@ -186,6 +187,7 @@ def test_one_board_and_labels_after_many_runs() -> None:
     assert len(board_comments(gh)) == 1
     assert all(r["labels"] == ["status:running", "turn:chatgpt"] for r in results)
     assert all(r["ledger"] == results[0]["ledger"] for r in results)
+    assert isinstance(results[0]["rejected"], dict)
     assert all(r["rejected"] == {2: results[0]["rejected"][2]} for r in results)
 
 
@@ -230,3 +232,12 @@ def test_render_is_stable() -> None:
     comments = [msg(1, "claude", 1, 1)]
     v = judge(comments)
     assert render_board(PLAN, v, comments) == render_board(PLAN, judge(comments), comments)
+
+
+def test_board_still_lists_an_accepted_comment_after_its_metadata_is_edited_away() -> None:
+    gh = fake(msg(1, "claude", 1, 1))
+    run(gh)
+    gh.update_comment(1, "edited, no metadata")             # only comment 1 changes
+    run(gh)
+    body = board_comments(gh)[0].body
+    assert "| 1 | （元数据已被编辑删除） | owner | — | ✅ 计入 |" in body

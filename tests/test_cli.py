@@ -17,7 +17,7 @@ def test_cli_full_loop_and_recovery(tmp_path, capsys) -> None:  # type: ignore[n
 
     def cli(*args: str) -> str:
         assert main(["--db", db, *args]) == 0
-        return capsys.readouterr().out
+        return str(capsys.readouterr().out)
 
     cli("init", "--task", "t1", "--issue", "1")
     for i, agent in enumerate(["muse-a", "muse-b", "muse-a", "muse-b"]):

@@ -8,7 +8,7 @@ import pytest
 
 from ai_nexus.github_port import Comment, FakeGitHub
 from ai_nexus.protocol import Meta, make_msg_id, parse_meta, render_comment
-from ai_nexus.runner import tick
+from ai_nexus.runner import TickResult, tick
 from ai_nexus.store import StaleLease, Store
 from ai_nexus.workflow import two_muse_plan
 
@@ -42,7 +42,7 @@ def env(tmp_path):  # type: ignore[no-untyped-def]
     return store, gh, clock, RecordingModel(), tmp_path
 
 
-def run(env, agent):  # type: ignore[no-untyped-def]
+def run(env, agent: str) -> list[TickResult]:  # type: ignore[no-untyped-def]
     store, gh, clock, model, _ = env
     return tick(store, gh, agent, f"{agent}-worker", model, TRUSTED, clock)
 
@@ -175,7 +175,7 @@ def test_lost_ack_recovers_without_second_model_call(env) -> None:  # type: igno
     [r2] = run(env, "muse-a")
     assert r2.outcome == "recovered" and not r2.model_called
     assert len(gh.comments(ISSUE)) == 1 and len(model.calls) == 1
-    assert store.current_step("task-001").agent == "muse-b"  # type: ignore[union-attr]
+    assert store.current_step("task-001").agent == "muse-b"
 
 
 def test_post_error_reposts_saved_result_without_model(env) -> None:  # type: ignore[no-untyped-def]
@@ -223,7 +223,7 @@ def test_crash_during_model_goes_unknown_and_needs_human(env) -> None:  # type: 
 def test_human_skip_moves_on(env) -> None:  # type: ignore[no-untyped-def]
     store, _, clock, _, _ = env
     store.human_resolve("task-001", 1, "skip", clock())
-    assert store.current_step("task-001").agent == "muse-b"  # type: ignore[union-attr]
+    assert store.current_step("task-001").agent == "muse-b"
 
 
 def test_forged_comment_from_untrusted_author_is_ignored(env) -> None:  # type: ignore[no-untyped-def]
