@@ -59,7 +59,7 @@ REPORT 的未完成清单与 EVIDENCE 矩阵须同时列出以下全部项，状
 
 - [x] REPORT、EVIDENCE、REVIEW、ROLLBACK、PR.md、TASKS、DECISIONS、BLOCKERS 八份文档之间的状态、数字、SHA 相互一致；发现不一致时以实测与源码为准，先修正文档再定稿。（第二阶段核对：129 passed、15 文件、`de4b11b`/`90d7e47`/`fc85e44`、M3/M5 为 PASS（本地）在 REPORT、EVIDENCE、PR.md、TASKS 中一致；REVIEW、ROLLBACK 未改动——见下两项。）
 - [x] TASKS.md、DECISIONS.md、BLOCKERS.md 的批 5 状态已更新（第二阶段），与 REPORT 批 5 章节一致。
-- [ ] ROLLBACK.md 的 revert 顺序覆盖批 5（如批 5 落地后有新提交）：从新到旧、成对 revert 规则已补写；revert 到 `b2cdcf5` 的期望基线（53 passed / mypy 27 错）仍写明。**（未完成——本项不在 lane5 第二阶段可改文件范围内：任务限定只改 7 份文件，ROLLBACK.md 不在其中；REPORT 回滚一节与 PR.md 合并条件 4 已注明须调度方另派补写，合入前核对。不得为勾选此项而越权改文件。）**
+- [x] ROLLBACK.md 的 revert 顺序覆盖批 5 与 G2/G3 各线合入：从新到旧、成对 revert 规则已补写；revert 到 `b2cdcf5` 的期望基线（53 passed / mypy 27 错）仍写明。（调度方在合入线 5 第二阶段后补写：ROLLBACK.md 新增 `86e9189`→`840c1d0` 十个合入 revert（含批 5 `90d7e47`）及可独立 revert 性表，本项补勾。）
 - [x] PR.md 的合并条件清单状态已按批 5 落地后的实际情况更新；PR 标题仍只列已落地项（批 5 落地后标题是否追加 M3/M5 由调度方定，本线只报告、不擅自改标题）。（第二阶段已更新条件 1、4、5、6；标题未改，已注明由调度方定。）
 - [x] REPORT 的“PR 说明”一节与 PR.md 定稿一致（标题逐字一致、合并条件一致），或该节已注明“详见 docs/batch6/PR.md”且无冲突内容。（第二阶段核对：标题逐字一致；合并条件一致——批 5 满足、ChatGPT/店主审批未进行、F-1 与 F-5–F-8 建议不拦路。）
 
