@@ -47,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--issue", type=int)
     ap.add_argument("--comment-id", type=int)
     ap.add_argument("--ttl", type=float, default=900.0)
+    ap.add_argument("--agents", default="muse-a,muse-b", help="two agents, comma separated")
     a = ap.parse_args(argv)
 
     Path(a.db).parent.mkdir(parents=True, exist_ok=True)
@@ -54,7 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     now = time.time()
 
     if a.cmd == "init":
-        store.create_task(a.task, a.issue, two_muse_plan(), now)
+        first, second = a.agents.split(",")
+        store.create_task(a.task, a.issue, two_muse_plan((first, second)), now)
         _out({"task": a.task, "labels": desired_labels(store, a.task)})
         return 0
     if a.cmd == "status":

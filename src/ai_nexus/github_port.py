@@ -21,6 +21,7 @@ class Comment:
     id: int
     body: str
     author: str = ""
+    app: str | None = None  # performed_via_github_app.slug, set by GitHub itself
 
 
 class GitHubPort(Protocol):
@@ -42,6 +43,7 @@ class FakeGitHub:
     next_id: int = 1000
     fail_next_post: str | None = None  # None | "error" | "lost_ack"
     posts: int = 0
+    poster: str = "bot"  # login GitHub shows for comments this client posts
 
     def issue_body(self, issue: int) -> str:
         return self.bodies[issue]
@@ -55,7 +57,7 @@ class FakeGitHub:
             raise ConnectionError("injected: post failed before reaching GitHub")
         self.next_id += 1
         self.posts += 1
-        self.store.setdefault(issue, []).append(Comment(self.next_id, body, "bot"))
+        self.store.setdefault(issue, []).append(Comment(self.next_id, body, self.poster))
         if mode == "lost_ack":
             raise PostLostAck("injected: comment saved, reply lost")
         return self.next_id
@@ -97,7 +99,9 @@ class RestGitHub:
         while True:
             data = self._call("GET", f"/issues/{issue}/comments?per_page=100&page={page}")
             assert isinstance(data, list)
-            out += [Comment(c["id"], c["body"], c["user"]["login"]) for c in data]
+            out += [Comment(c["id"], c["body"], c["user"]["login"],
+                            (c.get("performed_via_github_app") or {}).get("slug"))
+                    for c in data]
             if len(data) < 100:
                 return out
             page += 1
@@ -106,6 +110,11 @@ class RestGitHub:
         data = self._call("POST", f"/issues/{issue}/comments", {"body": body})
         assert isinstance(data, dict)
         return int(data["id"])
+
+    def open_issues(self) -> list[int]:
+        data = self._call("GET", "/issues?state=open&per_page=100")
+        assert isinstance(data, list)
+        return [int(i["number"]) for i in data if "pull_request" not in i]
 
     def set_managed_labels(self, issue: int, labels: list[str]) -> None:
         data = self._call("GET", f"/issues/{issue}/labels")

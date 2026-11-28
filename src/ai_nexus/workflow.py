@@ -21,7 +21,7 @@ class PlanStep:
     heading: str
 
 
-AGENT_TITLES = {"muse-a": "Muse A", "muse-b": "Muse B"}
+AGENT_TITLES = {"muse-a": "Muse A", "muse-b": "Muse B", "claude": "Claude", "chatgpt": "ChatGPT"}
 MODE_TITLES = {"independent": "独立分析", "cross_review": "交叉审查"}
 ROUND_TITLES = {1: "第一轮", 2: "第二轮"}
 
