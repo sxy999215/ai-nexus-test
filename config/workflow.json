@@ -1,0 +1,5 @@
+{"g1_two_muse": [
+  {"seq": 1, "round": 1, "agent": "muse-a", "mode": "independent"},
+  {"seq": 2, "round": 1, "agent": "muse-b", "mode": "independent"},
+  {"seq": 3, "round": 2, "agent": "muse-a", "mode": "cross_review"},
+  {"seq": 4, "round": 2, "agent": "muse-b", "mode": "cross_review"}]}

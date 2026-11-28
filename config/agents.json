@@ -1,0 +1,8 @@
+{
+  "agents": {
+    "muse-a": {"display": "Muse A", "github_login": "sxy999215", "capability": "MANUAL"},
+    "muse-b": {"display": "Muse B", "github_login": "sxy999215", "capability": "MANUAL"}
+  },
+  "trusted_authors": ["sxy999215"],
+  "note": "G1 期间两个 Muse 共用仓库主人账号发评论，尚无独立身份；capability 待 G3/G4 逐个验证。"
+}

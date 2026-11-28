@@ -1,0 +1,2 @@
+{"max_rounds": 2, "max_messages_per_participant_per_round": 1, "max_messages": 4,
+ "lease_ttl_seconds": 900, "poll_interval_seconds": 300, "paid_api_enabled": false}
