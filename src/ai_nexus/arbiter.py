@@ -122,6 +122,8 @@ class Board:
     plan_hash: str | None = None
     plan_version: int | None = None
     plan_migrated: bool = False
+    identities: dict[int, dict[str, object]] = field(default_factory=dict)
+    identity_migrated: bool = False
 
 
 def find_board(comments: list[Comment], board_app_id: int = 15368) -> tuple[Comment | None, Board]:
@@ -132,11 +134,44 @@ def find_board(comments: list[Comment], board_app_id: int = 15368) -> tuple[Comm
         m = _BOARD_RE.search(c.body)
         if m is None:
             continue
-        d = json.loads(m.group(1))
-        return c, Board([(int(i), str(t)) for i, t in d.get("ledger", [])],
-                        {int(k): str(v) for k, v in d.get("rejected", {}).items()},
-                        {int(k): str(v) for k, v in d.get("hashes", {}).items()},
-                        d.get("plan_hash"), d.get("plan_version"), d.get("plan_migrated", False))
+        d = json.loads(m.group(1), object_pairs_hook=unique_object)
+        if not isinstance(d, dict):
+            raise ValueError("invalid board")
+        ledger = d.get("ledger", [])
+        if not isinstance(ledger, list):
+            raise ValueError("invalid ledger")
+        for entry in ledger:
+            if (not isinstance(entry, list) or len(entry) != 2 or type(entry[0]) is not int
+                    or not isinstance(entry[1], str)):
+                raise ValueError("invalid ledger entry")
+            if _ts(entry[1]).utcoffset() is None:
+                raise ValueError("timestamp lacks timezone")
+        def mapping(name: str, data: dict[str, object] = d) -> dict[int, str]:
+            value = data.get(name, {})
+            if not isinstance(value, dict) or any(
+                not isinstance(k, str) or not k.isdecimal() or not isinstance(v, str)
+                for k, v in value.items()
+            ):
+                raise ValueError("invalid mapping")
+            return {int(k): v for k, v in value.items()}
+        ph, pv, pm = d.get("plan_hash"), d.get("plan_version"), d.get("plan_migrated", False)
+        if ((ph is not None and not isinstance(ph, str)) or
+                (pv is not None and type(pv) is not int) or type(pm) is not bool):
+            raise ValueError("invalid plan state")
+        identities = d.get("identities", {})
+        im = d.get("identity_migrated", False)
+        if not isinstance(identities, dict) or type(im) is not bool:
+            raise ValueError("invalid identities")
+        for key, value in identities.items():
+            if (not isinstance(key, str) or not key.isdecimal() or not isinstance(value, dict)
+                    or not isinstance(value.get("agent"), str)
+                    or not isinstance(value.get("author"), str)
+                    or (value.get("app") is not None and not isinstance(value.get("app"), str))
+                    or (value.get("app_id") is not None and type(value.get("app_id")) is not int)):
+                raise ValueError("invalid identity")
+        return c, Board([(entry[0], entry[1]) for entry in ledger], mapping("rejected"),
+                        mapping("hashes"), ph, pv, pm,
+                        {int(k): v for k, v in identities.items()}, im)
     return None, Board()
 
 
@@ -186,7 +221,11 @@ def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
               issue_created: str, now: datetime, stopped: bool, issue: int = 4) -> Verdict:
     """Accepted slots in `old` are frozen; only comments newer than the last one are judged."""
     board = Board(list(old.ledger), dict(old.rejected), dict(old.hashes),
-                  old.plan_hash, old.plan_version, old.plan_migrated)
+                  old.plan_hash, old.plan_version, old.plan_migrated,
+                  dict(old.identities), old.identity_migrated)
+    if stopped:
+        nxt = plan.order[len(board.ledger)] if len(board.ledger) < len(plan.order) else None
+        return Verdict(board, nxt, "paused")
     last_id = board.ledger[-1][0] if board.ledger else 0
     for c in sorted({c.id: c for c in comments}.values(), key=lambda c: c.id):
         if c.author == BOT or c.id <= last_id or c.id in board.rejected:
@@ -200,6 +239,8 @@ def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
             continue
         board.ledger.append((c.id, c.created_at))
         board.hashes[c.id] = hashlib.sha256(c.body.encode("utf-8")).hexdigest()
+        board.identities[c.id] = {"agent": meta.agent, "author": c.author,
+                                  "app": c.app, "app_id": c.app_id}
     index = len(board.ledger)
     if index >= len(plan.order):
         return Verdict(board, None, "done")
@@ -215,32 +256,68 @@ def _ts(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
+def _md(value: str) -> str:
+    return (value.replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`")
+            .replace("\r", " ").replace("\n", " "))
+
+
 def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
     state = {"ledger": v.board.ledger,
              "rejected": {str(k): r for k, r in sorted(v.board.rejected.items())},
              "hashes": {str(k): h for k, h in sorted(v.board.hashes.items())},
              "plan_hash": v.board.plan_hash, "plan_version": v.board.plan_version,
-             "plan_migrated": v.board.plan_migrated}
+             "plan_migrated": v.board.plan_migrated,
+             "identities": {str(k): val for k, val in sorted(v.board.identities.items())},
+             "identity_migrated": v.board.identity_migrated}
     accepted = {cid for cid, _ in v.board.ledger}
     head = {"done": "已结束", "paused": "已暂停（ai-nexus:stop）",
             "stalled": f"超时未发言，等待 {v.next_agent}",
             "running": f"轮到 {v.next_agent}"}[v.status]
     rows = []
+    visible_rejected = set(sorted(v.board.rejected)[-20:])
     for c in comments:
         if c.author == BOT:
             continue
         meta = parse_meta(c.body)
+        if c.id in v.board.rejected and c.id not in visible_rejected:
+            continue
         listed = c.id in accepted or c.id in v.board.rejected
-        if not listed and (meta is None or meta.task_id != plan.task_id):
+        if not listed and (v.status == "paused" or meta is None or meta.task_id != plan.task_id):
             continue
         agent = meta.agent if meta else "（元数据已被编辑删除）"
         verdict = "✅ 计入" if c.id in accepted else f"❌ {v.board.rejected.get(c.id, '未处理')}"
-        rows.append(f"| {c.id} | {agent} | {c.author} | {c.app or '—'} | {verdict} |")
+        rows.append(f"| {c.id} | {_md(agent)} | {_md(c.author)} | "
+                    f"{_md(c.app or '—')} | {_md(verdict)} |")
+    present = {c.id: c for c in comments}
+    for cid, _ in v.board.ledger:
+        identity = v.board.identities.get(cid, {})
+        original_hash = v.board.hashes.get(cid, '')
+        current = present.get(cid)
+        if current is None:
+            status = "已删除"
+        elif parse_meta(current.body) is None:
+            status = "元数据已被编辑删除"
+        else:
+            digest = hashlib.sha256(current.body.encode("utf-8")).hexdigest()
+            status = ("未改动" if digest == original_hash
+                      else f"已编辑（当前 SHA-256 前缀 {digest[:12]}）")
+        app_info = f"{_md(str(identity.get('app') or '—'))} (ID {_md(str(identity.get('app_id')))})"
+        rows.append(f"| {cid} | {_md(str(identity.get('agent', '未知')))} | "
+                    f"{_md(str(identity.get('author', '未知')))} | "
+                    f"{app_info} | "
+                    f"原 SHA-256 {original_hash[:12]}；{status} |")
+    for cid in sorted(visible_rejected):
+        if cid not in present:
+            rows.append(f"| {cid} | — | — | — | ❌ {_md(v.board.rejected[cid])} |")
     deleted = [cid for cid, _ in v.board.ledger if cid not in {c.id for c in comments}]
     lines = [f"{BOARD_MARK} {json.dumps(state, ensure_ascii=False)} -->",
              f"**仲裁状态板｜{plan.task_id}**：{head}（已计入 {len(accepted)}/{len(plan.order)}）",
              "", "| comment | 声明的 agent | 作者 | 代发应用 | 裁决 |", "|---|---|---|---|---|",
              *rows]
+    omitted = max(0, len(v.board.rejected) - 20)
+    lines.append(f"\n拒绝记录共 {len(v.board.rejected)} 条，省略 {omitted} 条。")
+    if v.board.identity_migrated:
+        lines.append("\n旧板身份按现存评论补录；不能证明此前未改，须人工核对。")
     if v.board.plan_migrated:
         lines.append("\n旧板迁移时按当前计划补录摘要；不能证明此前未改，须人工核对。")
     if deleted:
@@ -309,30 +386,41 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
             mismatch = replay.board.ledger != old.ledger
         if mismatch or (missing and not surviving):
             # Preserve frozen rows when an accepted comment loses its metadata.
-            if mismatch and any(cid in by_id and parse_meta(by_id[cid].body) is None
-                                for cid in surviving):
+            if mismatch:
                 frozen = Verdict(old, plan.order[len(old.ledger)]
                                  if len(old.ledger) < len(plan.order) else None,
                                  "running" if len(old.ledger) < len(plan.order) else "done")
-                gh.update_comment(board_comment.id, render_board(plan, frozen, comments))
+                try:
+                    gh.update_comment(board_comment.id, render_board(plan, frozen, comments))
+                except Exception:
+                    return {"issue": issue, "halted": "board update failed"}
             return {"issue": issue, "halted": "ledger integrity fault"}
     # Upgrade legacy boards with hashes for accepted comments that still exist.
     by_id = {c.id: c for c in comments}
     for cid, _ in old.ledger:
         if cid in by_id and cid not in old.hashes:
             old.hashes[cid] = hashlib.sha256(by_id[cid].body.encode("utf-8")).hexdigest()
+    for cid, _ in old.ledger:
+        if cid in by_id and cid not in old.identities:
+            c = by_id[cid]
+            meta = parse_meta(c.body)
+            old.identities[cid] = {"agent": meta.agent if meta else "未知", "author": c.author,
+                                   "app": c.app, "app_id": c.app_id}
+            old.identity_migrated = True
     verdict = arbitrate(plan, policy, comments, old, info.created_at, now,
                         STOP_LABEL in info.labels, issue)
     text = render_board(plan, verdict, comments)
-    if board_comment is None:
-        gh.post_comment(issue, text)
-    elif board_comment.body != text:
-        gh.update_comment(board_comment.id, text)
-
     managed = {x for x in info.labels if x.startswith(("status:", "turn:"))}
     labels = verdict.labels()
-    if managed != set(labels):
-        gh.set_managed_labels(issue, labels)
+    try:
+        if board_comment is None:
+            gh.post_comment(issue, text)
+        elif board_comment.body != text:
+            gh.update_comment(board_comment.id, text)
+        if managed != set(labels):
+            gh.set_managed_labels(issue, labels)
+    except Exception:
+        return {"issue": issue, "halted": "write failed"}
     return {
         "issue": issue,
         "migration": ("current plan recorded; prior changes cannot be proven absent; "

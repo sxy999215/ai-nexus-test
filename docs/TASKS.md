@@ -14,3 +14,16 @@
 第 2 批：fail-closed 局部加固已实现，待阶段审查；独立持久检查点渠道尚未选定，B2 仍为 **PARTIAL**，不得宣称完全修复。
 
 第 3 批续做：B3 计划摘要冻结、B4 数字 ID 绑定和 N3 元数据校验已在本地实现并以 Fake 测试，待调度方审查；旧板迁移人工核对与独立检查点仍阻塞。M4 暂停消费行为留第 4 批，schedule 实测继续暂缓。
+
+## 第 4 批（本地实现，待阶段审查）
+
+| 项 | 状态 | 证据 |
+|---|---|---|
+| M1 写故障与标签竞争 | PARTIAL | `test_write_fault_recovers` 四种故障、`test_incremental_labels_preserve_concurrent_normal_label`；真实并发 BLOCKED |
+| M2 分页 | PASS | `test_open_issues_pagination` 250 项含 PR；快照边界见决策 |
+| M4 暂停 | PASS | `test_pause_freezes_and_resumes`；冻结裁决待阶段审查 |
+| M6 无效输入 | PASS | `test_bad_order` 四例、`test_invalid_board_halts` 七例、`test_unknown_plan_fields_ignored`、`test_main_continues_and_logs_failure` |
+| M7 审计 | PARTIAL | `test_original_identity_and_edit_evidence` 及原有删除/编辑测试；真实删除 BLOCKED |
+| N4 容量和显示 | PARTIAL | `test_rejected_limits` 四例、`test_rejected_display_bounded_and_escaped`；完整 JSON 仍无界 |
+
+门禁：112 passed；ruff 通过；mypy strict 14 文件通过；`git diff --check` 通过。详情见 [报告](batch4/REPORT.md)。

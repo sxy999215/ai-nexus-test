@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.request
+from urllib.parse import quote
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -58,6 +59,8 @@ class FakeGitHub:
     labels: dict[int, set[str]] = field(default_factory=dict)
     next_id: int = 1000
     fail_next_post: str | None = None  # None | "error" | "lost_ack"
+    fail_next_update: bool = False
+    fail_next_labels: bool = False
     posts: int = 0
     poster: str = "bot"  # login GitHub shows for comments this client posts
     infos: dict[int, IssueInfo] = field(default_factory=dict)
@@ -83,6 +86,9 @@ class FakeGitHub:
         return self.next_id
 
     def set_managed_labels(self, issue: int, labels: list[str]) -> None:
+        if self.fail_next_labels:
+            self.fail_next_labels = False
+            raise ConnectionError("injected: labels failed")
         keep = {x for x in self.labels.get(issue, set()) if not x.startswith(MANAGED_PREFIXES)}
         self.labels[issue] = keep | set(labels)
 
@@ -92,6 +98,9 @@ class FakeGitHub:
                          frozenset(self.labels.get(issue, set())), base.created_at)
 
     def update_comment(self, comment_id: int, body: str) -> None:
+        if self.fail_next_update:
+            self.fail_next_update = False
+            raise ConnectionError("injected: update failed")
         for issue, comments in self.store.items():
             self.store[issue] = [Comment(c.id, body, c.author, c.app, c.created_at, c.app_id)
                                  if c.id == comment_id else c for c in comments]
@@ -172,12 +181,22 @@ class RestGitHub:
         self._call("PATCH", f"/issues/comments/{comment_id}", {"body": body})
 
     def open_issues(self) -> list[int]:
-        data = self._call("GET", "/issues?state=open&per_page=100")
-        assert isinstance(data, list)
-        return [int(i["number"]) for i in data if "pull_request" not in i]
+        out: list[int] = []
+        page = 1
+        while True:
+            data = self._call("GET", f"/issues?state=open&per_page=100&page={page}")
+            assert isinstance(data, list)
+            out.extend(int(i["number"]) for i in data if "pull_request" not in i)
+            if len(data) < 100:
+                return out
+            page += 1
 
     def set_managed_labels(self, issue: int, labels: list[str]) -> None:
-        data = self._call("GET", f"/issues/{issue}/labels")
+        data = self._call("GET", f"/issues/{issue}/labels?per_page=100")
         assert isinstance(data, list)
-        keep = [x["name"] for x in data if not x["name"].startswith(MANAGED_PREFIXES)]
-        self._call("PUT", f"/issues/{issue}/labels", {"labels": keep + labels})
+        current = {x["name"] for x in data if x["name"].startswith(MANAGED_PREFIXES)}
+        wanted = set(labels)
+        for name in sorted(current - wanted):
+            self._call("DELETE", f"/issues/{issue}/labels/{quote(name, safe='')}")
+        if wanted - current:
+            self._call("POST", f"/issues/{issue}/labels", {"labels": sorted(wanted - current)})
