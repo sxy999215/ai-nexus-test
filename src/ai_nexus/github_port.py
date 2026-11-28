@@ -1,0 +1,114 @@
+"""GitHub access behind a small interface.
+
+FakeGitHub is used by tests and supports fault injection.
+RestGitHub talks to the real REST API with a token from the environment;
+it is NOT yet verified against GitHub in G1 (see REPORT-GITHUB-BRIDGE.md).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Protocol
+
+MANAGED_PREFIXES = ("status:", "turn:")
+
+
+@dataclass(frozen=True)
+class Comment:
+    id: int
+    body: str
+    author: str = ""
+
+
+class GitHubPort(Protocol):
+    def issue_body(self, issue: int) -> str: ...
+    def comments(self, issue: int) -> list[Comment]: ...
+    def post_comment(self, issue: int, body: str) -> int: ...
+    def set_managed_labels(self, issue: int, labels: list[str]) -> None: ...
+
+
+class PostLostAck(Exception):
+    """The comment was stored by GitHub but the client never saw the reply."""
+
+
+@dataclass
+class FakeGitHub:
+    bodies: dict[int, str] = field(default_factory=dict)
+    store: dict[int, list[Comment]] = field(default_factory=dict)
+    labels: dict[int, set[str]] = field(default_factory=dict)
+    next_id: int = 1000
+    fail_next_post: str | None = None  # None | "error" | "lost_ack"
+    posts: int = 0
+
+    def issue_body(self, issue: int) -> str:
+        return self.bodies[issue]
+
+    def comments(self, issue: int) -> list[Comment]:
+        return list(self.store.get(issue, []))
+
+    def post_comment(self, issue: int, body: str) -> int:
+        mode, self.fail_next_post = self.fail_next_post, None
+        if mode == "error":
+            raise ConnectionError("injected: post failed before reaching GitHub")
+        self.next_id += 1
+        self.posts += 1
+        self.store.setdefault(issue, []).append(Comment(self.next_id, body, "bot"))
+        if mode == "lost_ack":
+            raise PostLostAck("injected: comment saved, reply lost")
+        return self.next_id
+
+    def set_managed_labels(self, issue: int, labels: list[str]) -> None:
+        keep = {x for x in self.labels.get(issue, set()) if not x.startswith(MANAGED_PREFIXES)}
+        self.labels[issue] = keep | set(labels)
+
+
+class RestGitHub:
+    """Minimal REST client. Token comes from AI_NEXUS_GITHUB_TOKEN, never from git."""
+
+    def __init__(self, owner: str, repo: str, token_env: str = "AI_NEXUS_GITHUB_TOKEN"):
+        token = os.environ.get(token_env)
+        if not token:
+            raise RuntimeError(f"{token_env} is not set")
+        self._base = f"https://api.github.com/repos/{owner}/{repo}"
+        self._headers = {
+            "Authorization": f"Bearer {token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+
+    def _call(self, method: str, path: str, data: object | None = None) -> object:
+        body = None if data is None else json.dumps(data).encode()
+        req = urllib.request.Request(self._base + path, body, self._headers, method=method)
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            raw = resp.read()
+        return json.loads(raw) if raw else None
+
+    def issue_body(self, issue: int) -> str:
+        data = self._call("GET", f"/issues/{issue}")
+        assert isinstance(data, dict)
+        return str(data.get("body") or "")
+
+    def comments(self, issue: int) -> list[Comment]:
+        out: list[Comment] = []
+        page = 1
+        while True:
+            data = self._call("GET", f"/issues/{issue}/comments?per_page=100&page={page}")
+            assert isinstance(data, list)
+            out += [Comment(c["id"], c["body"], c["user"]["login"]) for c in data]
+            if len(data) < 100:
+                return out
+            page += 1
+
+    def post_comment(self, issue: int, body: str) -> int:
+        data = self._call("POST", f"/issues/{issue}/comments", {"body": body})
+        assert isinstance(data, dict)
+        return int(data["id"])
+
+    def set_managed_labels(self, issue: int, labels: list[str]) -> None:
+        data = self._call("GET", f"/issues/{issue}/labels")
+        assert isinstance(data, list)
+        keep = [x["name"] for x in data if not x["name"].startswith(MANAGED_PREFIXES)]
+        self._call("PUT", f"/issues/{issue}/labels", {"labels": keep + labels})
