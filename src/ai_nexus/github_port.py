@@ -2,7 +2,7 @@
 
 FakeGitHub is used by tests and supports fault injection.
 RestGitHub talks to the real REST API with a token from the environment;
-it is NOT yet verified against GitHub in G1 (see REPORT-GITHUB-BRIDGE.md).
+it runs inside GitHub Actions for the arbiter (see protocols/architecture.md).
 """
 
 from __future__ import annotations
@@ -22,6 +22,16 @@ class Comment:
     body: str
     author: str = ""
     app: str | None = None  # performed_via_github_app.slug, set by GitHub itself
+    created_at: str = ""    # ISO 8601 from GitHub
+
+
+@dataclass(frozen=True)
+class IssueInfo:
+    body: str
+    author: str
+    state: str
+    labels: frozenset[str]
+    created_at: str
 
 
 class GitHubPort(Protocol):
@@ -29,6 +39,11 @@ class GitHubPort(Protocol):
     def comments(self, issue: int) -> list[Comment]: ...
     def post_comment(self, issue: int, body: str) -> int: ...
     def set_managed_labels(self, issue: int, labels: list[str]) -> None: ...
+
+
+class ArbiterPort(GitHubPort, Protocol):
+    def issue_info(self, issue: int) -> IssueInfo: ...
+    def update_comment(self, comment_id: int, body: str) -> None: ...
 
 
 class PostLostAck(Exception):
@@ -44,6 +59,8 @@ class FakeGitHub:
     fail_next_post: str | None = None  # None | "error" | "lost_ack"
     posts: int = 0
     poster: str = "bot"  # login GitHub shows for comments this client posts
+    infos: dict[int, IssueInfo] = field(default_factory=dict)
+    clock: str = "2026-11-28T10:00:00Z"
 
     def issue_body(self, issue: int) -> str:
         return self.bodies[issue]
@@ -57,7 +74,8 @@ class FakeGitHub:
             raise ConnectionError("injected: post failed before reaching GitHub")
         self.next_id += 1
         self.posts += 1
-        self.store.setdefault(issue, []).append(Comment(self.next_id, body, self.poster))
+        self.store.setdefault(issue, []).append(
+            Comment(self.next_id, body, self.poster, None, self.clock))
         if mode == "lost_ack":
             raise PostLostAck("injected: comment saved, reply lost")
         return self.next_id
@@ -65,6 +83,16 @@ class FakeGitHub:
     def set_managed_labels(self, issue: int, labels: list[str]) -> None:
         keep = {x for x in self.labels.get(issue, set()) if not x.startswith(MANAGED_PREFIXES)}
         self.labels[issue] = keep | set(labels)
+
+    def issue_info(self, issue: int) -> IssueInfo:
+        base = self.infos[issue]
+        return IssueInfo(self.bodies.get(issue, base.body), base.author, base.state,
+                         frozenset(self.labels.get(issue, set())), base.created_at)
+
+    def update_comment(self, comment_id: int, body: str) -> None:
+        for issue, comments in self.store.items():
+            self.store[issue] = [Comment(c.id, body, c.author, c.app, c.created_at)
+                                 if c.id == comment_id else c for c in comments]
 
 
 class RestGitHub:
@@ -100,7 +128,8 @@ class RestGitHub:
             data = self._call("GET", f"/issues/{issue}/comments?per_page=100&page={page}")
             assert isinstance(data, list)
             out += [Comment(c["id"], c["body"], c["user"]["login"],
-                            (c.get("performed_via_github_app") or {}).get("slug"))
+                            (c.get("performed_via_github_app") or {}).get("slug"),
+                            c.get("created_at", ""))
                     for c in data]
             if len(data) < 100:
                 return out
@@ -110,6 +139,15 @@ class RestGitHub:
         data = self._call("POST", f"/issues/{issue}/comments", {"body": body})
         assert isinstance(data, dict)
         return int(data["id"])
+
+    def issue_info(self, issue: int) -> IssueInfo:
+        d = self._call("GET", f"/issues/{issue}")
+        assert isinstance(d, dict)
+        return IssueInfo(str(d.get("body") or ""), d["user"]["login"], d["state"],
+                         frozenset(x["name"] for x in d.get("labels", [])), d["created_at"])
+
+    def update_comment(self, comment_id: int, body: str) -> None:
+        self._call("PATCH", f"/issues/comments/{comment_id}", {"body": body})
 
     def open_issues(self) -> list[int]:
         data = self._call("GET", "/issues?state=open&per_page=100")

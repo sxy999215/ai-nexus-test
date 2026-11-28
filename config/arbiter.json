@@ -1,0 +1,6 @@
+{
+  "trusted_authors": ["sxy999215"],
+  "agents": ["claude", "chatgpt", "muse", "codex"],
+  "agent_apps": {},
+  "note": "agent_apps 为空 = 观察模式：只记录每条评论真实的 performed_via_github_app，不做身份拦截。按 Issue 状态板上的实测值填写后才启用身份校验，禁止猜测。"
+}

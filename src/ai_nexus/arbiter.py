@@ -1,26 +1,27 @@
 """Rule arbiter, run by GitHub Actions. The only component allowed to move `turn:`.
 
-Deterministic and stateless: the verdict is recomputed from the whole comment
-history on every run, so duplicate events, re-runs, missed triggers caught by
-the scheduled sweep, and restarts all converge to the same labels. Comment text
-is never interpreted, only the metadata block and GitHub-provided fields, so
-there is nothing for a prompt injection to talk to.
+Principles
+- Deterministic: no model, no interpretation of comment text. Only the metadata
+  block and fields GitHub sets itself are read, so prompt injection has nothing
+  to talk to.
+- Authority comes from the repository, not from issues: `config/arbiter.json`
+  (trusted authors, known agents, agent -> GitHub App mapping). An issue body only
+  names the task and the speaking order, and only issues opened by a trusted
+  author are arbitrated.
+- State lives in GitHub itself: one bot-authored "board" comment per task holds
+  the ledger of accepted comments. Accepted slots are frozen, so editing or
+  deleting an accepted comment later cannot roll the turn back.
+- Re-runnable: every run sweeps all open issues and rewrites the board and labels
+  only when they differ, so duplicate, replaced, late or failed runs converge.
+- After the fact: a bad comment cannot be prevented, only not counted.
 
-This is after-the-fact arbitration: it cannot stop a bad comment from being
-posted, it can only refuse to count it and say so.
-
-The plan lives in the issue body:
+Issue body plan block:
 
     ```ai-nexus-plan
-    {"task_id": "task-003", "order": ["claude", "chatgpt", "claude", "chatgpt"],
-     "trusted_authors": ["sxy999215"],
-     "agent_apps": {"claude": "claude-github-mcp-connector",
-                    "chatgpt": "chatgpt-codex-connector"}}
+    {"protocol": 1, "task_id": "task-004",
+     "order": ["claude", "chatgpt", "claude", "chatgpt"],
+     "turn_timeout_minutes": 120}
     ```
-
-Identity: `agent` in the metadata is a claim. When `agent_apps` is given, the
-claim must match `performed_via_github_app`, which GitHub sets itself and a
-commenter cannot forge. Without `agent_apps` only the author check applies.
 """
 
 from __future__ import annotations
@@ -30,135 +31,238 @@ import json
 import re
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime, UTC
+from pathlib import Path
 
-from .github_port import Comment, GitHubPort, RestGitHub
+from .github_port import ArbiterPort, Comment, RestGitHub
 from .protocol import make_msg_id, parse_meta
 
-_PLAN_RE = re.compile(r"```ai-nexus-plan\s*(\{.*?\})\s*```", re.DOTALL)
-NOTICE_MARK = "<!-- ai-nexus-arbiter:"
+PROTOCOL = 1
 BOT = "github-actions[bot]"
+BOARD_MARK = "<!-- ai-nexus-board:"
+STOP_LABEL = "ai-nexus:stop"
+_PLAN_RE = re.compile(r"```ai-nexus-plan\s*(\{.*?\})\s*```", re.DOTALL)
+_BOARD_RE = re.compile(r"<!-- ai-nexus-board:\s*(\{.*?\})\s*-->", re.DOTALL)
+_TASK_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+
+
+class PlanError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class Policy:
+    trusted_authors: frozenset[str]
+    agents: frozenset[str]
+    agent_apps: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Policy:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+        return cls(frozenset(d["trusted_authors"]), frozenset(d["agents"]),
+                   dict(d.get("agent_apps") or {}))
 
 
 @dataclass(frozen=True)
 class Plan:
     task_id: str
     order: tuple[str, ...]
-    trusted_authors: frozenset[str]
     per_round: int
-    agent_apps: dict[str, str] = field(default_factory=dict)
+    timeout_min: int
 
     def expected_msg_id(self, index: int) -> str:
         round_no, step = index // self.per_round + 1, index % self.per_round + 1
         return make_msg_id(self.task_id, round_no, step, self.order[index])
 
 
-@dataclass
-class Verdict:
-    accepted: list[int] = field(default_factory=list)
-    rejected: list[tuple[int, str]] = field(default_factory=list)
-    next_agent: str | None = None
-
-    @property
-    def done(self) -> bool:
-        return self.next_agent is None
-
-    def labels(self) -> list[str]:
-        if self.done:
-            return ["status:done"]
-        return ["status:running", f"turn:{self.next_agent}"]
-
-
-def parse_plan(issue_body: str) -> Plan | None:
+def parse_plan(issue_body: str, policy: Policy) -> Plan | None:
+    """None when there is no plan block; PlanError when there is a broken one."""
     match = _PLAN_RE.search(issue_body)
     if match is None:
         return None
-    data = json.loads(match.group(1))
-    order = tuple(data["order"])
-    per_round = int(data.get("per_round", len(dict.fromkeys(order))))
-    return Plan(data["task_id"], order, frozenset(data["trusted_authors"]), per_round,
-                dict(data.get("agent_apps", {})))
+    try:
+        d = json.loads(match.group(1))
+    except json.JSONDecodeError as e:
+        raise PlanError(f"plan is not JSON: {e}") from e
+    if d.get("protocol") != PROTOCOL:
+        raise PlanError(f"protocol must be {PROTOCOL}")
+    task_id, order = d.get("task_id"), d.get("order")
+    if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
+        raise PlanError("task_id must match [a-z0-9-], max 40 chars")
+    if not isinstance(order, list) or not 1 <= len(order) <= 12:
+        raise PlanError("order must be a list of 1..12 agents")
+    unknown = [a for a in order if a not in policy.agents]
+    if unknown:
+        raise PlanError(f"unknown agents {unknown}")
+    timeout = d.get("turn_timeout_minutes", 120)
+    if not isinstance(timeout, int) or timeout < 5:
+        raise PlanError("turn_timeout_minutes must be an int >= 5")
+    per_round = len(dict.fromkeys(order))
+    return Plan(task_id, tuple(order), per_round, timeout)
 
 
-def arbitrate(plan: Plan, comments: list[Comment]) -> Verdict:
-    """Walk comments oldest first; the first valid comment for each slot wins."""
-    verdict = Verdict()
-    index = 0
+# ---- board (ledger) ---------------------------------------------------------
+@dataclass
+class Board:
+    ledger: list[tuple[int, str]] = field(default_factory=list)  # (comment_id, created_at)
+    rejected: dict[int, str] = field(default_factory=dict)
+
+
+def find_board(comments: list[Comment]) -> tuple[Comment | None, Board]:
+    """The first bot-authored board wins; anything else claiming to be one is ignored."""
     for c in comments:
-        if c.author == BOT:
+        if c.author != BOT or not c.body.startswith(BOARD_MARK):
             continue
-        meta = parse_meta(c.body)
-        if meta is None or meta.task_id != plan.task_id:
-            continue  # human chat or another task: not part of the protocol
-        reason = _reject_reason(plan, index, c, meta.agent, meta.msg_id)
-        if reason:
-            verdict.rejected.append((c.id, reason))
+        m = _BOARD_RE.search(c.body)
+        if m is None:
             continue
-        verdict.accepted.append(c.id)
-        index += 1
-    verdict.next_agent = plan.order[index] if index < len(plan.order) else None
-    return verdict
+        d = json.loads(m.group(1))
+        return c, Board([(int(i), str(t)) for i, t in d.get("ledger", [])],
+                        {int(k): str(v) for k, v in d.get("rejected", {}).items()})
+    return None, Board()
 
 
-def _reject_reason(plan: Plan, index: int, c: Comment, agent: str, msg_id: str) -> str:
-    if c.author not in plan.trusted_authors:
-        return f"author {c.author!r} is not trusted"
-    if plan.agent_apps and c.app != plan.agent_apps.get(agent):
-        return f"claims agent {agent!r} but was posted via app {c.app!r}"
+# ---- verdict ----------------------------------------------------------------
+@dataclass
+class Verdict:
+    board: Board
+    next_agent: str | None
+    status: str  # running | stalled | paused | done
+
+    def labels(self) -> list[str]:
+        if self.status in ("done", "paused"):
+            return [f"status:{self.status}"]
+        return [f"status:{self.status}", f"turn:{self.next_agent}"]
+
+
+def _reject_reason(plan: Plan, policy: Policy, index: int, c: Comment,
+                   agent: str, msg_id: str) -> str:
+    if c.author not in policy.trusted_authors:
+        return f"author {c.author} is not trusted"
+    expected_app = policy.agent_apps.get(agent)
+    if expected_app is not None and c.app != expected_app:
+        return f"claims {agent} but posted via app {c.app}"
     if index >= len(plan.order):
         return "task already finished"
     if agent != plan.order[index]:
         return f"not {agent}'s turn (expected {plan.order[index]})"
     if msg_id != plan.expected_msg_id(index):
-        return f"msg_id {msg_id!r} is not the expected {plan.expected_msg_id(index)!r}"
+        return f"msg_id {msg_id} is not the expected {plan.expected_msg_id(index)}"
     return ""
 
 
-def already_reported(comments: list[Comment]) -> set[int]:
-    seen: set[int] = set()
+def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
+              issue_created: str, now: datetime, stopped: bool) -> Verdict:
+    """Accepted slots in `old` are frozen; only comments newer than the last one are judged."""
+    board = Board(list(old.ledger), dict(old.rejected))
+    last_id = board.ledger[-1][0] if board.ledger else 0
     for c in comments:
-        if c.author == BOT and c.body.startswith(NOTICE_MARK):
-            seen.update(int(x) for x in re.findall(r"#(\d+)", c.body.split("-->")[0]))
-    return seen
+        if c.author == BOT or c.id <= last_id or c.id in board.rejected:
+            continue
+        meta = parse_meta(c.body)
+        if meta is None or meta.task_id != plan.task_id:
+            continue  # human chat or another task
+        reason = _reject_reason(plan, policy, len(board.ledger), c, meta.agent, meta.msg_id)
+        if reason:
+            board.rejected[c.id] = reason
+            continue
+        board.ledger.append((c.id, c.created_at))
+    index = len(board.ledger)
+    if index >= len(plan.order):
+        return Verdict(board, None, "done")
+    nxt = plan.order[index]
+    if stopped:
+        return Verdict(board, nxt, "paused")
+    since = board.ledger[-1][1] if board.ledger else issue_created
+    waited = (now - _ts(since)).total_seconds() / 60 if since else 0
+    return Verdict(board, nxt, "stalled" if waited > plan.timeout_min else "running")
 
 
-def notice(rejected: list[tuple[int, str]]) -> str:
-    ids = " ".join(f"#{cid}" for cid, _ in rejected)
-    lines = [f"- comment {cid}: {reason}" for cid, reason in rejected]
-    return (f"{NOTICE_MARK} {ids} -->\n**仲裁：以下评论不计入讨论**\n\n"
-            + "\n".join(lines) + "\n")
+def _ts(iso: str) -> datetime:
+    return datetime.fromisoformat(iso.replace("Z", "+00:00"))
 
 
-def run_issue(gh: GitHubPort, issue: int) -> dict[str, object]:
-    plan = parse_plan(gh.issue_body(issue))
+def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
+    state = {"ledger": v.board.ledger,
+             "rejected": {str(k): r for k, r in sorted(v.board.rejected.items())}}
+    accepted = {cid for cid, _ in v.board.ledger}
+    head = {"done": "已结束", "paused": "已暂停（ai-nexus:stop）",
+            "stalled": f"超时未发言，等待 {v.next_agent}",
+            "running": f"轮到 {v.next_agent}"}[v.status]
+    rows = []
+    for c in comments:
+        meta = parse_meta(c.body) if c.author != BOT else None
+        if meta is None or meta.task_id != plan.task_id:
+            continue
+        verdict = "✅ 计入" if c.id in accepted else f"❌ {v.board.rejected.get(c.id, '未处理')}"
+        rows.append(f"| {c.id} | {meta.agent} | {c.author} | {c.app or '—'} | {verdict} |")
+    deleted = [cid for cid, _ in v.board.ledger if cid not in {c.id for c in comments}]
+    lines = [f"{BOARD_MARK} {json.dumps(state, ensure_ascii=False)} -->",
+             f"**仲裁状态板｜{plan.task_id}**：{head}（已计入 {len(accepted)}/{len(plan.order)}）",
+             "", "| comment | 声明的 agent | 作者 | 代发应用 | 裁决 |", "|---|---|---|---|---|",
+             *rows]
+    if deleted:
+        lines.append(f"\n已计入但已被删除：{deleted}（发言权不回退）")
+    lines.append("\n此评论由 GitHub Actions 仲裁器自动维护，请勿编辑。")
+    return "\n".join(lines) + "\n"
+
+
+# ---- one issue --------------------------------------------------------------
+def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dict[str, object]:
+    info = gh.issue_info(issue)
+    if info.state != "open":
+        return {"issue": issue, "skipped": "closed"}
+    try:
+        plan = parse_plan(info.body, policy)
+    except PlanError as e:
+        return {"issue": issue, "skipped": f"invalid plan: {e}"}
     if plan is None:
         return {"issue": issue, "skipped": "no ai-nexus-plan block"}
+    if info.author not in policy.trusted_authors:
+        return {"issue": issue, "skipped": f"issue author {info.author} is not trusted"}
+
     comments = gh.comments(issue)
-    verdict = arbitrate(plan, comments)
-    gh.set_managed_labels(issue, verdict.labels())
-    reported = already_reported(comments)
-    new = [(cid, r) for cid, r in verdict.rejected if cid not in reported]
-    if new:
-        gh.post_comment(issue, notice(new))
+    board_comment, old = find_board(comments)
+    verdict = arbitrate(plan, policy, comments, old, info.created_at, now,
+                        STOP_LABEL in info.labels)
+    text = render_board(plan, verdict, comments)
+    if board_comment is None:
+        gh.post_comment(issue, text)
+    elif board_comment.body != text:
+        gh.update_comment(board_comment.id, text)
+
+    managed = {x for x in info.labels if x.startswith(("status:", "turn:"))}
+    labels = verdict.labels()
+    if managed != set(labels):
+        gh.set_managed_labels(issue, labels)
     return {
         "issue": issue,
         "seen": [{"id": c.id, "author": c.author, "app": c.app} for c in comments],
-        "accepted": verdict.accepted,
-        "rejected": verdict.rejected,
-        "labels": verdict.labels(),
+        "ledger": verdict.board.ledger,
+        "rejected": verdict.board.rejected,
+        "labels": labels,
+        "labels_corrected": sorted(managed) if managed != set(labels) else None,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="ai-nexus-arbiter")
     ap.add_argument("--repo", required=True, help="owner/name")
-    ap.add_argument("--issue", type=int, help="one issue; omit to sweep all open issues")
+    ap.add_argument("--issue", type=int, help="ignored: every run sweeps all open issues")
+    ap.add_argument("--policy", default="config/arbiter.json")
     a = ap.parse_args(argv)
     owner, name = a.repo.split("/")
     gh = RestGitHub(owner, name)
-    issues = [a.issue] if a.issue else gh.open_issues()
-    for n in issues:
-        print(json.dumps(run_issue(gh, n), ensure_ascii=False))
-    return 0
+    policy = Policy.load(a.policy)
+    now = datetime.now(UTC)
+    failed = 0
+    for n in gh.open_issues():
+        try:
+            print(json.dumps(run_issue(gh, n, policy, now), ensure_ascii=False))
+        except Exception as e:  # one broken issue must not block the others
+            failed += 1
+            print(json.dumps({"issue": n, "error": repr(e)}), file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
