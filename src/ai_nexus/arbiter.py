@@ -379,7 +379,8 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if not missing and not mismatch:
             boundary = old.ledger[-1][0] if old.ledger else 0
             replay = arbitrate(plan, policy, [c for c in comments if c.id <= boundary],
-                               Board(), info.created_at, now, False, issue)
+                               Board(rejected=dict(old.rejected)), info.created_at, now,
+                               False, issue)
             mismatch = replay.board.ledger != old.ledger
         if mismatch or (missing and not surviving):
             # Preserve frozen rows when an accepted comment loses its metadata.
