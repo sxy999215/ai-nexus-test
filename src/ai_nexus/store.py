@@ -227,13 +227,15 @@ class Store:
                 f" AND lease_expires_at>? AND state IN ({marks})",
                 (*params, *allowed),
             )
-            if cur.rowcount != 1:
+            if cur.rowcount == 1:
+                self._log(now, lease.task_id, lease.seq, row["state"], to_state, detail)
+                if on_success is not None:
+                    on_success()
+        if cur.rowcount != 1:
+            with self.db:
                 self._log(now, lease.task_id, lease.seq, row["state"], None,
                           f"REJECTED stale lease={lease.lease_id} want={to_state}")
-                raise StaleLease(f"lease {lease.lease_id} rejected for {to_state}")
-            self._log(now, lease.task_id, lease.seq, row["state"], to_state, detail)
-            if on_success is not None:
-                on_success()
+            raise StaleLease(f"lease {lease.lease_id} rejected for {to_state}")
 
     def load_lease(self, task_id: str, lease_id: str) -> Lease:
         """Rebuild a lease held by this executor (for the step-by-step CLI)."""
@@ -296,19 +298,20 @@ class Store:
                 "UPDATE steps SET state='HANDOFF', lease_id=NULL, lease_expires_at=NULL"
                 " WHERE task_id=? AND seq=? AND lease_id=? AND lease_expires_at>?"
                 " AND state IN (?)", (lease.task_id, lease.seq, lease.lease_id, now, "PUBLISHED"))
-            if cur.rowcount != 1:
-                self._log(now, lease.task_id, lease.seq, row["state"], None,
-                          f"REJECTED stale lease={lease.lease_id} want=HANDOFF")
-                raise StaleLease(f"lease {lease.lease_id} rejected for HANDOFF")
-            self._log(now, lease.task_id, lease.seq, row["state"], "HANDOFF", "handoff")
-            nxt = self._current_row(lease.task_id)
-            if nxt is None:
-                old = self.task(lease.task_id)["state"]
-                self.db.execute("UPDATE tasks SET state=?, updated_at=? WHERE task_id=?",
-                                ("COMPLETED", now, lease.task_id))
-                self._log(now, lease.task_id, None, old, "COMPLETED", "all steps handed off")
-                return None
-            return str(nxt["agent"])
+            if cur.rowcount == 1:
+                self._log(now, lease.task_id, lease.seq, row["state"], "HANDOFF", "handoff")
+                nxt = self._current_row(lease.task_id)
+                if nxt is None:
+                    old = self.task(lease.task_id)["state"]
+                    self.db.execute("UPDATE tasks SET state=?, updated_at=? WHERE task_id=?",
+                                    ("COMPLETED", now, lease.task_id))
+                    self._log(now, lease.task_id, None, old, "COMPLETED", "all steps handed off")
+                    return None
+                return str(nxt["agent"])
+        with self.db:
+            self._log(now, lease.task_id, lease.seq, row["state"], None,
+                      f"REJECTED stale lease={lease.lease_id} want=HANDOFF")
+        raise StaleLease(f"lease {lease.lease_id} rejected for HANDOFF")
 
     def release_unknown(self, lease: Lease, now: float) -> None:
         """Leave an UNKNOWN step for a human; nobody re-calls the model on their own."""

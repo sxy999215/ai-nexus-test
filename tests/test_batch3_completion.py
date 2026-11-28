@@ -4,9 +4,9 @@ import json
 import pytest
 
 from ai_nexus.arbiter import run_issue
-from ai_nexus.github_port import Comment, RestGitHub
-from ai_nexus.protocol import parse_meta
-from test_arbiter import BODY, POLICY, T0, fake, msg, run
+from ai_nexus.github_port import Comment, FakeGitHub, IssueInfo, RestGitHub
+from ai_nexus.protocol import make_msg_id, parse_meta
+from test_arbiter import BODY, POLICY, T0, fake, msg, run, ts
 
 
 def test_plan_drift_halts_without_writes() -> None:
@@ -21,6 +21,21 @@ def test_plan_drift_halts_without_writes() -> None:
 def test_unregistered_app_is_rejected() -> None:
     gh = fake(replace(msg(1, 'claude', 1, 1), app_id=None))
     assert run(gh)['ledger'] == []
+
+
+@pytest.mark.parametrize('app_id', [None, 999])
+def test_unregistered_agent_is_rejected(app_id: int | None) -> None:
+    body = BODY.replace('["claude", "chatgpt", "claude", "chatgpt"]',
+                        '["muse", "chatgpt", "muse", "chatgpt"]')
+    comment = replace(msg(1, 'muse', 1, 1), app='unrelated-app', app_id=app_id)
+    meta = parse_meta(comment.body)
+    assert meta is not None and meta.msg_id == make_msg_id('t9', 1, 1, 'muse')
+    gh = FakeGitHub(bodies={4: body}, store={4: [comment]}, poster='github-actions[bot]',
+                    infos={4: IssueInfo(body, 'owner', 'open', frozenset(), ts(0))})
+    result = run(gh)
+    assert result['ledger'] == []
+    rejected = result['rejected']
+    assert isinstance(rejected, dict) and 1 in rejected
 
 
 @pytest.mark.parametrize('field,value', [

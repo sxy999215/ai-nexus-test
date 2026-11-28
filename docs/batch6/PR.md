@@ -33,7 +33,7 @@ G1.2 安全加固：仲裁器状态板 fail-closed、计划摘要冻结、数字
 | 批 3 | `6c9c17b`、`7e81775` | B3 计划摘要冻结（`Plan.digest()`，规范 JSON SHA-256）、B4 数字 ID 绑定（claude 2853652、chatgpt 1144995、板 15368，按 Issue #4 时间线实测）、N3 元数据严格校验（锚定开头、拒重复键、bool 不当 int） | PARTIAL：旧板迁移人工核对阻塞；B3/B4 验收仍阻塞 |
 | 批 4 | `03c38a3` | M1 写故障恢复（post/lost_ack/update/labels）与增量标签保并发；M2 Issue 分页（250 项含 PR 过滤）；M4 暂停即冻结；M6 无效输入停机（7 种损坏板、4 种坏 order）与主循环单 Issue 失败继续；M7 原始身份与编辑证据；N4 拒绝展示截断最新 20 条并转义 | 局部完成：M1/M7/N4 为 PARTIAL（真实并发/删除未验证、完整 rejected JSON 仍无界） |
 | 批 5 | `de4b11b`（合入 `90d7e47`） | M3 旧调度器隔离及事务（默认禁用、租约与消息写入同一事务、handoff 单事务、仲裁器为受管标签唯一写入者）；M5 提示词注入边界（裸 `<data>` 块、来源标题、大小写不敏感转义、截断标记）；`tests/test_batch5.py` 17 例 | PASS（本地）：真实模型攻击未执行、真实 GitHub 并发未验证；复核发现 F-5–F-8（Low，不拦路） |
-| 批 6 | `9d2d68f` | 复核与决策准备：`docs/REPORT-G1.2.md`（草稿）、`docs/batch6/REVIEW.md`、`docs/batch6/EVIDENCE.md`、`docs/batch6/ROLLBACK.md`；lane5 第二阶段补写批 5 复核与 REPORT 定稿 | 完成（复核批 1–批 4；批 5 复核与定稿由 lane5 第二阶段完成，见 REPORT-G1.2.md 批 5 章节） |
+| 批 6 | `9d2d68f` | 复核与决策准备：`docs/REPORT-G1.2.md`（草稿）、`docs/batch6/REVIEW.md`、`docs/batch6/EVIDENCE.md`、`docs/batch6/ROLLBACK.md`；lane5 第二阶段补写批 5 复核与 REPORT 定稿 | 完成（复核批 1–批 4；批 5 复核与定稿由 lane5 第二阶段完成，见 `docs/REPORT-G1.2.md` 批 5 章节） |
 
 改动规模（`b2cdcf5..fc85e44`，调度方实测 `git diff --numstat`；lane5 第二阶段定稿改动另计，SHA 见交卷）：
 
