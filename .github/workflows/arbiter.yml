@@ -1,44 +1,36 @@
 name: ai-nexus arbiter
 
-# The only writer of `turn:` / `status:` labels. Events made with GITHUB_TOKEN do
-# not start new workflow runs, so the arbiter's own label edits cannot loop.
+# The only writer of `turn:` / `status:` labels and of the board comment.
+# Events made with GITHUB_TOKEN do not start new workflow runs, so the
+# arbiter's own edits cannot loop.
 on:
   issues:
     types: [opened, edited, labeled, unlabeled, reopened]
   issue_comment:
     types: [created, edited, deleted]
   schedule:
-    - cron: "*/30 * * * *"   # sweep: catches missed or failed event runs
-  workflow_dispatch:
-    inputs:
-      issue:
-        description: "Issue number (empty = all open issues)"
-        required: false
+    - cron: "*/5 * * * *"    # sweep: catches missed, replaced or failed runs
+  workflow_dispatch: {}
 
 permissions:
   contents: read
   issues: write
 
-# One arbiter run per issue at a time; the sweep has its own lane.
+# One global lane: event runs and sweeps never touch an issue at the same time.
+# A queued run may be replaced by a newer one; that is safe because every run
+# re-reads all open issues and recomputes everything from GitHub.
 concurrency:
-  group: arbiter-${{ github.event.issue.number || 'sweep' }}
+  group: ai-nexus-arbiter
   cancel-in-progress: false
 
 jobs:
   arbitrate:
-    if: github.event_name != 'issues' && github.event_name != 'issue_comment' || contains(github.event.issue.body, 'ai-nexus-plan')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - name: Recompute turn from comment history
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+      - name: Recompute turns for every open task issue
         env:
           AI_NEXUS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PYTHONPATH: src
-          ISSUE: ${{ github.event.issue.number || inputs.issue }}
-        run: |
-          if [ -n "$ISSUE" ]; then
-            python3 -m ai_nexus.arbiter --repo "$GITHUB_REPOSITORY" --issue "$ISSUE"
-          else
-            python3 -m ai_nexus.arbiter --repo "$GITHUB_REPOSITORY"
-          fi
+        run: python3 -m ai_nexus.arbiter --repo "$GITHUB_REPOSITORY" --policy config/arbiter.json
