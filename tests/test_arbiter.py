@@ -285,7 +285,6 @@ def test_deleted_board_with_managed_labels_halts() -> None:
 def test_deleted_board_and_accepted_comment_halts(comment_fault: str) -> None:
     gh = fake(msg(1, 'claude', 1, 1))
     run(gh)
-    labels = set(gh.labels[4])
     gh.store[4] = [c for c in gh.store[4] if c.author != BOT]
     if comment_fault == 'deleted':
         gh.store[4] = [c for c in gh.store[4] if c.id != 1]
@@ -293,7 +292,8 @@ def test_deleted_board_and_accepted_comment_halts(comment_fault: str) -> None:
         gh.update_comment(1, 'edited, no metadata')
     assert run(gh).get('halted') == 'board missing'
     assert not board_comments(gh)
-    assert gh.labels[4] == labels
+    assert gh.labels[4] == {'status:halted'}
+    assert not any(label.startswith('turn:') for label in gh.labels[4])
 
 
 def test_out_of_order_and_duplicate_history_is_deterministic() -> None:

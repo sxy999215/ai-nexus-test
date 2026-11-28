@@ -448,7 +448,11 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if managed != set(labels):
             gh.set_managed_labels(issue, labels)
     except Exception:
-        return halt("write failed", gh.comments(issue))
+        # Transient write failure: report it but write nothing. A persistent
+        # status:halted label here would trip the board-missing rule on the
+        # next run (board still missing + managed label present) and the
+        # retry could never happen; the next run retries the write instead.
+        return {"issue": issue, "halted": "write failed"}
     return {
         "issue": issue,
         "migration": ("current plan recorded; prior changes cannot be proven absent; "
