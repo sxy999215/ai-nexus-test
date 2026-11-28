@@ -90,12 +90,13 @@ def test_plan_fields_frozen(before: str, after: str) -> None:
     assert run(gh).get('halted') == 'plan mismatch'
 
 
-def test_repeated_plan_skips_without_writes() -> None:
+def test_repeated_invalid_plan_halt_is_idempotent() -> None:
     gh = fake()
     run(gh)
-    before = gh.comments(4), set(gh.labels[4])
     gh.bodies[4] = BODY + BODY
-    assert run(gh).get('skipped')
+    assert run(gh).get('halted') == 'invalid plan'
+    before = gh.comments(4), set(gh.labels[4])
+    assert run(gh).get('halted') == 'invalid plan'
     assert (gh.comments(4), gh.labels[4]) == before
 
 

@@ -377,6 +377,26 @@ def test_deleted_plan_halt_is_visible() -> None:
     assert 'plan block missing' in board_comments(gh)[0].body.splitlines()[1]
 
 
+def test_invalid_plan_halt_is_visible() -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    gh.bodies[4] = BODY.replace('"protocol": 1', '"protocol": 2')
+    assert run(gh).get('halted') == 'invalid plan'
+    assert gh.labels[4] == {'status:halted'}
+    assert not any(label.startswith('turn:') for label in gh.labels[4])
+    headline = board_comments(gh)[0].body.splitlines()[1]
+    assert 'invalid plan' in headline and '轮到' not in headline
+
+
+def test_invalid_plan_without_board_is_skipped() -> None:
+    gh = fake()
+    gh.bodies[4] = BODY.replace('"protocol": 1', '"protocol": 2')
+    skipped = run(gh).get('skipped')
+    assert isinstance(skipped, str) and 'invalid plan' in skipped
+    assert not board_comments(gh)
+    assert not gh.labels.get(4)
+
+
 def test_done_stays_done_when_stopped() -> None:
     gh = fake(*(msg(i, a, r, s) for i, (a, r, s) in enumerate(SLOTS, 1)))
     assert run(gh)['labels'] == ['status:done']

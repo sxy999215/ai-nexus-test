@@ -362,6 +362,10 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
     try:
         plan = parse_plan(info.body, policy)
     except PlanError as e:
+        comments = gh.comments(issue)
+        if any(c.author == BOT and c.app_id == policy.board_app_id and
+               c.body.startswith(BOARD_MARK) for c in comments):
+            return halt("invalid plan", comments)
         return {"issue": issue, "skipped": f"invalid plan: {e}"}
     if plan is None:
         comments = gh.comments(issue)
