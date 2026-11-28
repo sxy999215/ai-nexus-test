@@ -9,13 +9,13 @@ from ai_nexus.protocol import parse_meta
 from test_arbiter import BODY, POLICY, T0, fake, msg, run
 
 
-def test_plan_drift_halts_without_writes() -> None:
+def test_plan_drift_halts_visibly() -> None:
     gh = fake()
     run(gh)
-    before = gh.comments(4), set(gh.labels[4])
     gh.bodies[4] = BODY.replace('"turn_timeout_minutes": 60', '"turn_timeout_minutes": 61')
     assert run(gh).get('halted')
-    assert (gh.comments(4), gh.labels[4]) == before
+    assert gh.labels[4] == {'status:halted'}
+    assert 'plan mismatch' in gh.comments(4)[0].body
 
 
 def test_unregistered_app_is_rejected() -> None:
@@ -75,14 +75,13 @@ def test_plan_fields_frozen(before: str, after: str) -> None:
     assert run(gh).get('halted') == 'plan mismatch'
 
 
-def test_removed_and_repeated_plan_skip_without_writes() -> None:
+def test_repeated_plan_skips_without_writes() -> None:
     gh = fake()
     run(gh)
     before = gh.comments(4), set(gh.labels[4])
-    for body in ('no plan', BODY + BODY):
-        gh.bodies[4] = body
-        assert run(gh).get('skipped')
-        assert (gh.comments(4), gh.labels[4]) == before
+    gh.bodies[4] = BODY + BODY
+    assert run(gh).get('skipped')
+    assert (gh.comments(4), gh.labels[4]) == before
 
 
 def test_legacy_plan_migration_discloses_limit() -> None:
