@@ -1,9 +1,21 @@
 {
-  "trusted_authors": ["sxy999215"],
-  "agents": ["claude", "chatgpt", "muse", "codex"],
+  "trusted_authors": [
+    "sxy999215"
+  ],
+  "agents": [
+    "claude",
+    "chatgpt",
+    "muse",
+    "codex"
+  ],
   "agent_apps": {
     "claude": "claude-github-mcp-connector",
     "chatgpt": "chatgpt-codex-connector"
   },
-  "note": "agent_apps 来自实测：Issue #4 状态板 comment 7237779255（2026-11-28 10:16 / 10:20 UTC）。未登记的 agent（muse、codex）暂不做应用校验，接入前须先实测再登记。"
+  "note": "数字 ID 来源：Issue #4 时间线，2026-11-28 实测；未登记的 agent 一律拒绝。",
+  "agent_app_ids": {
+    "claude": 2853652,
+    "chatgpt": 1144995
+  },
+  "board_app_id": 15368
 }

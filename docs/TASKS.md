@@ -6,9 +6,11 @@
 | PASS | 测试类型修复及质量门禁 | [基线](BASELINE.md) 列出三条命令、退出码和结果 |
 | PASS | 建立基线与跟踪文档 | `docs/BASELINE.md`、`TASKS.md`、`DECISIONS.md`、`BLOCKERS.md` |
 | TODO | B2/B3/B4 与其他审计修复 | 按 [计划](G1.2-PLAN.md) 分批执行 |
-| BLOCKED | 真实删除、并发及 App 数字 ID 验证 | 见 [阻塞](BLOCKERS.md) |
+| BLOCKED | 真实删除及并发验证 | App 数字 ID 已从 Issue #4 时间线核实；见 [阻塞](BLOCKERS.md) |
 | BLOCKED | schedule 实测 | 店主令暂缓 |
 
 店主 2026-11-28 10:48 令：从现在起不问店主，审查由调度方 Muse 代行。任何 PR 不得自行合并到 main；推分支并报告后由调度方审查，审过由调度方合并，不达标打回。关闭 Issue #3/#5、正式上线等须店主本人授权的事项先挂起，不擅自决定。
 
 第 2 批：fail-closed 局部加固已实现，待阶段审查；独立持久检查点渠道尚未选定，B2 仍为 **PARTIAL**，不得宣称完全修复。
+
+第 3 批续做：B3 计划摘要冻结、B4 数字 ID 绑定和 N3 元数据校验已在本地实现并以 Fake 测试，待调度方审查；旧板迁移人工核对与独立检查点仍阻塞。M4 暂停消费行为留第 4 批，schedule 实测继续暂缓。

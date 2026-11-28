@@ -23,6 +23,7 @@ class Comment:
     author: str = ""
     app: str | None = None  # performed_via_github_app.slug, set by GitHub itself
     created_at: str = ""    # ISO 8601 from GitHub
+    app_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,7 +76,8 @@ class FakeGitHub:
         self.next_id += 1
         self.posts += 1
         self.store.setdefault(issue, []).append(
-            Comment(self.next_id, body, self.poster, None, self.clock))
+            Comment(self.next_id, body, self.poster, None, self.clock,
+                    15368 if self.poster == "github-actions[bot]" else None))
         if mode == "lost_ack":
             raise PostLostAck("injected: comment saved, reply lost")
         return self.next_id
@@ -91,7 +93,7 @@ class FakeGitHub:
 
     def update_comment(self, comment_id: int, body: str) -> None:
         for issue, comments in self.store.items():
-            self.store[issue] = [Comment(c.id, body, c.author, c.app, c.created_at)
+            self.store[issue] = [Comment(c.id, body, c.author, c.app, c.created_at, c.app_id)
                                  if c.id == comment_id else c for c in comments]
 
 
@@ -122,15 +124,35 @@ class RestGitHub:
         return str(data.get("body") or "")
 
     def comments(self, issue: int) -> list[Comment]:
+        # Identity comes from timeline commented events, keyed by comment ID.
+        identities: dict[int, tuple[str | None, int | None]] = {}
+        page = 1
+        while True:
+            events = self._call("GET", f"/issues/{issue}/timeline?per_page=100&page={page}")
+            if not isinstance(events, list):
+                raise ValueError("invalid timeline response")
+            for event in events:
+                if event.get("event") != "commented":
+                    continue
+                app = event.get("performed_via_github_app") or {}
+                app_id = app.get("id")
+                identity = (app.get("slug"), app_id if type(app_id) is int else None)
+                cid = event["id"]
+                if cid in identities and identities[cid] != identity:
+                    raise ValueError("conflicting timeline identity")
+                identities[cid] = identity
+            if len(events) < 100:
+                break
+            page += 1
         out: list[Comment] = []
         page = 1
         while True:
             data = self._call("GET", f"/issues/{issue}/comments?per_page=100&page={page}")
             assert isinstance(data, list)
-            out += [Comment(c["id"], c["body"], c["user"]["login"],
-                            (c.get("performed_via_github_app") or {}).get("slug"),
-                            c.get("created_at", ""))
-                    for c in data]
+            for c in data:
+                slug, app_id = identities.get(c["id"], (None, None))
+                out.append(Comment(c["id"], c["body"], c["user"]["login"], slug,
+                                   c.get("created_at", ""), app_id))
             if len(data) < 100:
                 return out
             page += 1

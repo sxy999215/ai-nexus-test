@@ -36,7 +36,7 @@ from datetime import datetime, UTC
 from pathlib import Path
 
 from .github_port import ArbiterPort, Comment, RestGitHub
-from .protocol import make_msg_id, parse_meta, unique_object
+from .protocol import Meta, make_msg_id, parse_meta, unique_object
 
 PROTOCOL = 1
 BOT = "github-actions[bot]"
@@ -56,12 +56,15 @@ class Policy:
     trusted_authors: frozenset[str]
     agents: frozenset[str]
     agent_apps: dict[str, str] = field(default_factory=dict)
+    agent_app_ids: dict[str, int] = field(default_factory=dict)
+    board_app_id: int = 15368
 
     @classmethod
     def load(cls, path: str | Path) -> Policy:
         d = json.loads(Path(path).read_text(encoding="utf-8"))
         return cls(frozenset(d["trusted_authors"]), frozenset(d["agents"]),
-                   dict(d.get("agent_apps") or {}))
+                   dict(d.get("agent_apps") or {}), dict(d.get("agent_app_ids") or {}),
+                   d["board_app_id"])
 
 
 @dataclass(frozen=True)
@@ -70,6 +73,12 @@ class Plan:
     order: tuple[str, ...]
     per_round: int
     timeout_min: int
+
+    def digest(self) -> str:
+        data = {"protocol": PROTOCOL, "task_id": self.task_id, "order": self.order,
+                "turn_timeout_minutes": self.timeout_min}
+        return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"),
+                                         ensure_ascii=False).encode("utf-8")).hexdigest()
 
     def expected_msg_id(self, index: int) -> str:
         round_no, step = index // self.per_round + 1, index % self.per_round + 1
@@ -110,12 +119,15 @@ class Board:
     ledger: list[tuple[int, str]] = field(default_factory=list)  # (comment_id, created_at)
     rejected: dict[int, str] = field(default_factory=dict)
     hashes: dict[int, str] = field(default_factory=dict)
+    plan_hash: str | None = None
+    plan_version: int | None = None
+    plan_migrated: bool = False
 
 
-def find_board(comments: list[Comment]) -> tuple[Comment | None, Board]:
+def find_board(comments: list[Comment], board_app_id: int = 15368) -> tuple[Comment | None, Board]:
     """The first bot-authored board wins; anything else claiming to be one is ignored."""
     for c in comments:
-        if c.author != BOT or not c.body.startswith(BOARD_MARK):
+        if c.author != BOT or c.app_id != board_app_id or not c.body.startswith(BOARD_MARK):
             continue
         m = _BOARD_RE.search(c.body)
         if m is None:
@@ -123,7 +135,8 @@ def find_board(comments: list[Comment]) -> tuple[Comment | None, Board]:
         d = json.loads(m.group(1))
         return c, Board([(int(i), str(t)) for i, t in d.get("ledger", [])],
                         {int(k): str(v) for k, v in d.get("rejected", {}).items()},
-                        {int(k): str(v) for k, v in d.get("hashes", {}).items()})
+                        {int(k): str(v) for k, v in d.get("hashes", {}).items()},
+                        d.get("plan_hash"), d.get("plan_version"), d.get("plan_migrated", False))
     return None, Board()
 
 
@@ -141,33 +154,47 @@ class Verdict:
 
 
 def _reject_reason(plan: Plan, policy: Policy, index: int, c: Comment,
-                   agent: str, msg_id: str) -> str:
+                   meta: Meta, issue: int) -> str:
     if c.author not in policy.trusted_authors:
         return f"author {c.author} is not trusted"
-    expected_app = policy.agent_apps.get(agent)
-    if expected_app is not None and c.app != expected_app:
-        return f"claims {agent} but posted via app {c.app}"
+    if meta.agent not in policy.agents:
+        return "unknown agent"
+    expected_app = policy.agent_app_ids.get(meta.agent)
+    if type(expected_app) is not int or c.app_id != expected_app:
+        return f"claims {meta.agent} but posted via app {c.app} (ID {c.app_id})"
     if index >= len(plan.order):
         return "task already finished"
-    if agent != plan.order[index]:
-        return f"not {agent}'s turn (expected {plan.order[index]})"
-    if msg_id != plan.expected_msg_id(index):
-        return f"msg_id {msg_id} is not the expected {plan.expected_msg_id(index)}"
+    if meta.agent != plan.order[index]:
+        return f"not {meta.agent}'s turn (expected {plan.order[index]})"
+    if meta.msg_id != plan.expected_msg_id(index):
+        return f"msg_id {meta.msg_id} is not the expected {plan.expected_msg_id(index)}"
+    previous = plan.expected_msg_id(index - 1) if index else None
+    nxt = plan.order[index + 1] if index + 1 < len(plan.order) else None
+    checks = {"task_id": (meta.task_id, plan.task_id), "issue_id": (meta.issue_id, issue),
+              "round": (meta.round, index // plan.per_round + 1),
+              "step": (meta.step, index % plan.per_round + 1),
+              "reply_to": (meta.reply_to, previous), "next": (meta.next, nxt),
+              "lease_id": (meta.lease_id, "manual"), "version": (meta.version, PROTOCOL)}
+    for name, (actual, expected) in checks.items():
+        if actual != expected or (name in ("issue_id", "round", "step", "version")
+                                  and type(actual) is not int):
+            return f"invalid {name}"
     return ""
 
 
 def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
-              issue_created: str, now: datetime, stopped: bool) -> Verdict:
+              issue_created: str, now: datetime, stopped: bool, issue: int = 4) -> Verdict:
     """Accepted slots in `old` are frozen; only comments newer than the last one are judged."""
-    board = Board(list(old.ledger), dict(old.rejected), dict(old.hashes))
+    board = Board(list(old.ledger), dict(old.rejected), dict(old.hashes),
+                  old.plan_hash, old.plan_version, old.plan_migrated)
     last_id = board.ledger[-1][0] if board.ledger else 0
     for c in sorted({c.id: c for c in comments}.values(), key=lambda c: c.id):
         if c.author == BOT or c.id <= last_id or c.id in board.rejected:
             continue
         meta = parse_meta(c.body)
-        if meta is None or meta.task_id != plan.task_id:
-            continue  # human chat or another task
-        reason = _reject_reason(plan, policy, len(board.ledger), c, meta.agent, meta.msg_id)
+        if meta is None:
+            continue
+        reason = _reject_reason(plan, policy, len(board.ledger), c, meta, issue)
         if reason:
             board.rejected[c.id] = reason
             continue
@@ -191,7 +218,9 @@ def _ts(iso: str) -> datetime:
 def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
     state = {"ledger": v.board.ledger,
              "rejected": {str(k): r for k, r in sorted(v.board.rejected.items())},
-             "hashes": {str(k): h for k, h in sorted(v.board.hashes.items())}}
+             "hashes": {str(k): h for k, h in sorted(v.board.hashes.items())},
+             "plan_hash": v.board.plan_hash, "plan_version": v.board.plan_version,
+             "plan_migrated": v.board.plan_migrated}
     accepted = {cid for cid, _ in v.board.ledger}
     head = {"done": "已结束", "paused": "已暂停（ai-nexus:stop）",
             "stalled": f"超时未发言，等待 {v.next_agent}",
@@ -212,6 +241,8 @@ def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
              f"**仲裁状态板｜{plan.task_id}**：{head}（已计入 {len(accepted)}/{len(plan.order)}）",
              "", "| comment | 声明的 agent | 作者 | 代发应用 | 裁决 |", "|---|---|---|---|---|",
              *rows]
+    if v.board.plan_migrated:
+        lines.append("\n旧板迁移时按当前计划补录摘要；不能证明此前未改，须人工核对。")
     if deleted:
         lines.append(f"\n已计入但已被删除：{deleted}（发言权不回退）")
     lines.append("\n此评论由 GitHub Actions 仲裁器自动维护，请勿编辑。")
@@ -243,14 +274,21 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
     if len(boards) > 1:
         return {"issue": issue, "halted": "multiple boards"}
     try:
-        board_comment, old = find_board(comments)
+        board_comment, old = find_board(comments, policy.board_app_id)
     except (ValueError, TypeError, KeyError):
         return {"issue": issue, "halted": "invalid board"}
     if boards and board_comment is None:
         return {"issue": issue, "halted": "invalid board"}
+    if (board_comment is not None and (old.plan_hash is not None or old.plan_version is not None)
+            and (old.plan_hash != plan.digest() or type(old.plan_version) is not int
+                 or old.plan_version != PROTOCOL)):
+        return {"issue": issue, "halted": "plan mismatch"}
+    migrated = board_comment is not None and old.plan_hash is None and old.plan_version is None
+    old.plan_hash, old.plan_version = plan.digest(), PROTOCOL
+    old.plan_migrated = old.plan_migrated or migrated
     managed = {x for x in info.labels if x.startswith(("status:", "turn:"))}
     if board_comment is None:
-        rebuilt = arbitrate(plan, policy, comments, Board(), info.created_at, now, False)
+        rebuilt = arbitrate(plan, policy, comments, Board(), info.created_at, now, False, issue)
         expected = {"status:done"} if len(rebuilt.board.ledger) >= len(plan.order) else {
             "status:running", f"turn:{rebuilt.next_agent}"}
         if managed and rebuilt.board.ledger and managed <= expected:
@@ -267,7 +305,7 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if not missing and not mismatch:
             boundary = old.ledger[-1][0] if old.ledger else 0
             replay = arbitrate(plan, policy, [c for c in comments if c.id <= boundary],
-                               Board(), info.created_at, now, False)
+                               Board(), info.created_at, now, False, issue)
             mismatch = replay.board.ledger != old.ledger
         if mismatch or (missing and not surviving):
             # Preserve frozen rows when an accepted comment loses its metadata.
@@ -284,7 +322,7 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if cid in by_id and cid not in old.hashes:
             old.hashes[cid] = hashlib.sha256(by_id[cid].body.encode("utf-8")).hexdigest()
     verdict = arbitrate(plan, policy, comments, old, info.created_at, now,
-                        STOP_LABEL in info.labels)
+                        STOP_LABEL in info.labels, issue)
     text = render_board(plan, verdict, comments)
     if board_comment is None:
         gh.post_comment(issue, text)
@@ -297,6 +335,8 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         gh.set_managed_labels(issue, labels)
     return {
         "issue": issue,
+        "migration": ("current plan recorded; prior changes cannot be proven absent; "
+                      "manual review required") if migrated else None,
         "seen": [{"id": c.id, "author": c.author, "app": c.app} for c in comments],
         "ledger": verdict.board.ledger,
         "rejected": verdict.board.rejected,

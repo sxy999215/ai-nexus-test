@@ -14,8 +14,9 @@ from ai_nexus.github_port import Comment, FakeGitHub, IssueInfo
 from ai_nexus.protocol import Meta, render_comment
 
 T0 = datetime(2026, 11, 28, 10, 0, tzinfo=UTC)
-POLICY = Policy(frozenset({"owner"}), frozenset({"claude", "chatgpt", "muse"}))
-APPS = Policy(POLICY.trusted_authors, POLICY.agents, {"claude": "claude-app", "chatgpt": "gpt-app"})
+POLICY = Policy(frozenset({"owner"}), frozenset({"claude", "chatgpt", "muse"}),
+                {}, {"claude": 2853652, "chatgpt": 1144995})
+APPS = POLICY
 BODY = '''任务
 
 ```ai-nexus-plan
@@ -35,9 +36,15 @@ def ts(minutes: int) -> str:
 
 def msg(cid: int, agent: str, rnd: int, step: int, author: str = "owner",
         app: str | None = None, task: str = "t9", minute: int = 0) -> Comment:
+    index = (rnd - 1) * 2 + step - 1
+    prev = PLAN.expected_msg_id(index - 1) if index > 0 and index <= len(PLAN.order) else None
+    nxt = PLAN.order[index + 1] if index + 1 < len(PLAN.order) else None
     meta = Meta(agent, f"{task}-r{rnd}-s{step}-{agent}", task, 4, rnd, step,
-                None, None, "github", "x")
-    return Comment(cid, render_comment(meta, "h", "正文"), author, app, ts(minute))
+                prev, nxt, "github", "manual")
+    app_id = {"claude": 2853652, "chatgpt": 1144995}.get(agent)
+    if app == "gpt-app" or app is None and agent == "chatgpt":
+        app_id = 1144995
+    return Comment(cid, render_comment(meta, "h", "正文"), author, app, ts(minute), app_id)
 
 
 def judge(comments: list[Comment], old: Board | None = None, policy: Policy = POLICY,
@@ -117,13 +124,14 @@ def test_human_chat_and_injection_text_ignored() -> None:
 
 
 # ---- identity -------------------------------------------------------------
-def test_observe_mode_accepts_any_app() -> None:
+def test_slug_does_not_override_verified_id() -> None:
     assert judge([msg(1, "claude", 1, 1, app="whatever")]).board.ledger
 
 
 def test_app_must_match_claimed_agent() -> None:
     forged = msg(1, "claude", 1, 1, app="gpt-app")
-    web = msg(2, "claude", 1, 1, app=None)
+    from dataclasses import replace
+    web = replace(msg(2, "claude", 1, 1), app_id=None)
     real = msg(3, "claude", 1, 1, app="claude-app")
     v = judge([forged, web, real], policy=APPS)
     assert [c for c, _ in v.board.ledger] == [3]
@@ -255,7 +263,7 @@ def test_integrity_fault_stops_before_accepting_new_message(fault: str) -> None:
     elif fault == 'board_edit':
         gh.update_comment(board.id, board.body.replace('"ledger": [[1,', '"ledger": [[99,'))
     else:
-        gh.store[4].append(Comment(2000, board.body, BOT, None, ts(1)))
+        gh.store[4].append(Comment(2000, board.body, BOT, None, ts(1), 15368))
     gh.store[4].append(msg(2, 'chatgpt', 1, 2))
     labels = set(gh.labels[4])
     result = run(gh)
