@@ -191,11 +191,15 @@ def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
             "running": f"轮到 {v.next_agent}"}[v.status]
     rows = []
     for c in comments:
-        meta = parse_meta(c.body) if c.author != BOT else None
-        if meta is None or meta.task_id != plan.task_id:
+        if c.author == BOT:
             continue
+        meta = parse_meta(c.body)
+        listed = c.id in accepted or c.id in v.board.rejected
+        if not listed and (meta is None or meta.task_id != plan.task_id):
+            continue
+        agent = meta.agent if meta else "（元数据已被编辑删除）"
         verdict = "✅ 计入" if c.id in accepted else f"❌ {v.board.rejected.get(c.id, '未处理')}"
-        rows.append(f"| {c.id} | {meta.agent} | {c.author} | {c.app or '—'} | {verdict} |")
+        rows.append(f"| {c.id} | {agent} | {c.author} | {c.app or '—'} | {verdict} |")
     deleted = [cid for cid, _ in v.board.ledger if cid not in {c.id for c in comments}]
     lines = [f"{BOARD_MARK} {json.dumps(state, ensure_ascii=False)} -->",
              f"**仲裁状态板｜{plan.task_id}**：{head}（已计入 {len(accepted)}/{len(plan.order)}）",

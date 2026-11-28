@@ -1,6 +1,9 @@
 {
   "trusted_authors": ["sxy999215"],
   "agents": ["claude", "chatgpt", "muse", "codex"],
-  "agent_apps": {},
-  "note": "agent_apps 为空 = 观察模式：只记录每条评论真实的 performed_via_github_app，不做身份拦截。按 Issue 状态板上的实测值填写后才启用身份校验，禁止猜测。"
+  "agent_apps": {
+    "claude": "claude-github-mcp-connector",
+    "chatgpt": "chatgpt-codex-connector"
+  },
+  "note": "agent_apps 来自实测：Issue #4 状态板 comment 7237779255（2026-11-28 10:16 / 10:20 UTC）。未登记的 agent（muse、codex）暂不做应用校验，接入前须先实测再登记。"
 }
