@@ -117,6 +117,42 @@ def test_expired_lease_mark_published_writes_nothing(env):  # type: ignore[no-un
     assert store.step(TASK, lease.seq).state == "RESULT_SAVED"
 
 
+
+def test_guarded_rejection_persists_event(env):  # type: ignore[no-untyped-def]
+    store, _, clock, _ = env
+    old = claim(store, clock)
+    clock.t += 11
+    claim(store, clock)
+    with pytest.raises(StaleLease):
+        store.mark_running(old, clock())
+    assert any("REJECTED" in row["detail"] and old.lease_id in row["detail"]
+               for row in store.events(TASK))
+
+
+def test_handoff_rejection_persists_event(env):  # type: ignore[no-untyped-def]
+    store, _, clock, _ = env
+    old = claim(store, clock)
+    clock.t += 11
+    published(store, clock, 1)
+    with pytest.raises(StaleLease):
+        store.handoff(old, clock())
+    assert any("REJECTED" in row["detail"] and old.lease_id in row["detail"]
+               for row in store.events(TASK))
+
+
+def test_tick_checks_legacy_switch_before_run_step(env, monkeypatch):  # type: ignore[no-untyped-def]
+    store, gh, clock, _ = env
+    calls: list[bool] = []
+
+    def stub(*args: object, **kwargs: object) -> object:
+        calls.append(True)
+        return object()
+
+    monkeypatch.setattr("ai_nexus.runner.run_step", stub)
+    with pytest.raises(RuntimeError):
+        tick(store, gh, "muse-a", "worker", model, TRUSTED, clock)
+    assert calls == []
+
 def test_handoff_interruption_leaves_no_orphan_step(env, monkeypatch):  # type: ignore[no-untyped-def]
     store, _, clock, _ = env
     lease = final_published(store, clock)

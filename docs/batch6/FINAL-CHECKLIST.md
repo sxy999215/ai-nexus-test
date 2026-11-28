@@ -14,7 +14,7 @@
 - [x] 批 2 三提交 `58bba30`、`11bed42`、`2680afc` 均存在且顺序正确；REPORT 批 2 章节的裁决 R1 描述与 `docs/DECISIONS.md` 一致；红提交 `11bed42` 的“失败先行”有重建证据（红 8 failed）。（第二阶段核对 `git log` 存在性与顺序；R1 与重建证据以 lane3 `docs/batch6/REVIEW.md` 为据，本阶段未重做。）
 - [x] 批 3 两提交 `6c9c17b`、`7e81775` 均存在且顺序正确；REPORT 批 3 章节的数字 ID（claude 2853652、chatgpt 1144995、板 15368）与 `config/arbiter.json` 及 `docs/DECISIONS.md` 一致。（第二阶段核对：`git log` 存在性与顺序；`config/arbiter.json` 三值 grep 一致。）
 - [x] 批 4 提交 `03c38a3` 存在；REPORT 批 4 章节所列实现行号（M1/M2/M4/M6/M7/N4）逐一对源码核对无误。（以 lane3 `docs/batch6/REVIEW.md`“逐批复核结论·批 4”一节为据，本阶段未重做；`git log` 存在性第二阶段已核对。）
-- [x] 批 5 提交（线 2 落地后补）：SHA 已填入 REPORT 批 5 章节与 `docs/batch6/EVIDENCE.md` 的 M3、M5 两行；批 5 报告断言已由复核人逐条核对（第二阶段复核发现清单为准）；**批 5 章节不再是 TBD 占位**。（第二阶段核对：`de4b11b` 存在，合入 `90d7e47`；diff 逐行读过；REPORT.md 断言逐条核对，见 REPORT-G1.2.md 批 5 章节 F-5–F-8。）
+- [x] 批 5 提交（线 2 落地后补）：SHA 已填入 REPORT 批 5 章节与 `docs/batch6/EVIDENCE.md` 的 M3、M5 两行；批 5 报告断言已由复核人逐条核对（第二阶段复核发现清单为准）；**批 5 章节不再是 TBD 占位**。（第二阶段核对：`de4b11b` 存在，合入 `90d7e47`；diff 逐行读过；REPORT.md 断言逐条核对，见 `docs/REPORT-G1.2.md` 批 5 章节 F-5–F-8。）
 - [x] 批 6 提交 `9d2d68f` 存在；REPORT 批 6 章节的复核方法（重跑三门禁、逐批读 diff、红→绿重建、4 处变异抽查）与 `docs/batch6/REVIEW.md` 一致。（第二阶段核对：`git log` 存在；REVIEW.md 方法一节已读过，一致。）
 - [x] 各批 SHA 在 REPORT、EVIDENCE、PR.md（`docs/batch6/PR.md`）三处一致，无一处漏写或写错。（第二阶段核对：`de4b11b`、`90d7e47`、`fc85e44` 三处 grep 一致；批 1–批 4、批 6 SHA 以 lane3 报告与 REPORT 原文为准。）
 
