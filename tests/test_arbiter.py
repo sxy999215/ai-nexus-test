@@ -201,6 +201,7 @@ def test_one_board_and_labels_after_many_runs() -> None:
 
 def test_agent_tampered_labels_are_corrected() -> None:
     gh = fake(msg(1, "claude", 1, 1))
+    run(gh)
     gh.labels[4] = {"turn:claude", "status:done", "keep-me"}
     r = run(gh)
     assert gh.labels[4] == {"keep-me", "status:running", "turn:chatgpt"}
@@ -278,6 +279,21 @@ def test_deleted_board_with_managed_labels_halts() -> None:
     gh.store[4] = [c for c in gh.store[4] if c.author != BOT]
     assert run(gh).get('halted')
     assert not board_comments(gh)
+
+
+@pytest.mark.parametrize('comment_fault', ['deleted', 'metadata_removed'])
+def test_deleted_board_and_accepted_comment_halts(comment_fault: str) -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    labels = set(gh.labels[4])
+    gh.store[4] = [c for c in gh.store[4] if c.author != BOT]
+    if comment_fault == 'deleted':
+        gh.store[4] = [c for c in gh.store[4] if c.id != 1]
+    else:
+        gh.update_comment(1, 'edited, no metadata')
+    assert run(gh).get('halted') == 'board missing'
+    assert not board_comments(gh)
+    assert gh.labels[4] == labels
 
 
 def test_out_of_order_and_duplicate_history_is_deterministic() -> None:
