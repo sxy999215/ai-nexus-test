@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime, timedelta
 
-from ai_nexus.arbiter import BOT, Board, Policy, arbitrate, parse_plan, run_issue
+from ai_nexus.arbiter import BOT, Board, Policy, Verdict, arbitrate, parse_plan, run_issue
 from ai_nexus.github_port import Comment, FakeGitHub, IssueInfo
 from ai_nexus.protocol import Meta, render_comment
 
@@ -20,11 +20,12 @@ PLAN = parse_plan(BODY, POLICY)
 assert PLAN is not None
 
 
-def ts(minute):
+def ts(minute) -> str:  # type: ignore[no-untyped-def]
     return (T0 + timedelta(minutes=minute)).isoformat().replace("+00:00", "Z")
 
 
-def msg(index):
+def msg(index) -> Comment:  # type: ignore[no-untyped-def]
+    assert PLAN is not None
     agent = PLAN.order[index]
     meta = Meta(agent, PLAN.expected_msg_id(index), "g3-rot", 4, index // 3 + 1,
                 index % 3 + 1, PLAN.expected_msg_id(index - 1) if index else None,
@@ -34,11 +35,13 @@ def msg(index):
                    ts(index), IDS[agent])
 
 
-def judge(comments, minute):
+def judge(comments, minute) -> Verdict:  # type: ignore[no-untyped-def]
+    assert PLAN is not None
     return arbitrate(PLAN, POLICY, comments, Board(), ts(0), T0 + timedelta(minutes=minute), False)
 
 
-def test_two_rounds_and_fake_issue():
+def test_two_rounds_and_fake_issue():  # type: ignore[no-untyped-def]
+    assert PLAN is not None
     comments = []
     for i in range(6):
         comments.append(msg(i))
@@ -55,7 +58,7 @@ def test_two_rounds_and_fake_issue():
     assert len([c for c in gh.comments(4) if c.author == BOT]) == 1
 
 
-def test_timeout_and_recovery():
+def test_timeout_and_recovery():  # type: ignore[no-untyped-def]
     comments = [msg(0), msg(1)]
     verdict = judge(comments, 10)
     assert verdict.status == "running" and verdict.next_agent == "muse"
@@ -73,7 +76,7 @@ def test_timeout_and_recovery():
     assert verdict.next_agent == "claude"
 
 
-def test_forged_identity():
+def test_forged_identity():  # type: ignore[no-untyped-def]
     from dataclasses import replace
 
     forged = replace(msg(2), app=APPS["claude"], app_id=IDS["claude"])
