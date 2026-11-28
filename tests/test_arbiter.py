@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime, timedelta, UTC
 
 import pytest
@@ -290,3 +291,51 @@ def test_conflicting_duplicate_comment_halts() -> None:
     a = msg(1, 'claude', 1, 1)
     gh = fake(a, Comment(a.id, 'different', a.author, a.app, a.created_at))
     assert run(gh).get('halted')
+
+
+def test_replay_preserves_rejection_when_identity_arrives_late() -> None:
+    unresolved = replace(msg(2, "chatgpt", 1, 2), app_id=None)
+    gh = fake(msg(1, "claude", 1, 1), unresolved)
+    rejected = run(gh)["rejected"]
+    assert isinstance(rejected, dict) and 2 in rejected
+    gh.store[4].append(msg(3, "chatgpt", 1, 2))
+    accepted = run(gh)["ledger"]
+    assert accepted == [(1, ts(0)), (3, ts(0))]
+    gh.store[4] = [replace(c, app_id=1144995) if c.id == 2 else c for c in gh.store[4]]
+    for _ in range(2):
+        result = run(gh)
+        assert "halted" not in result, result
+        assert result["ledger"] == accepted
+
+
+def test_replay_preserves_rejection_after_agent_onboarding() -> None:
+    body = BODY.replace('["claude", "chatgpt", "claude", "chatgpt"]', '["muse", "claude"]')
+    meta = Meta("muse", "t9-r1-s1-muse", "t9", 4, 1, 1, None, "claude", "github", "manual")
+    first = Comment(1, render_comment(meta, "h", "正文"), "owner", None, ts(0), 777)
+    gh = fake(first)
+    gh.bodies[4] = body
+    gh.infos[4] = replace(gh.infos[4], body=body)
+    rejected = run(gh)["rejected"]
+    assert isinstance(rejected, dict) and 1 in rejected
+    registered = replace(POLICY, agent_app_ids={**POLICY.agent_app_ids, "muse": 777})
+    gh.store[4].append(replace(first, id=2))
+    accepted = run_issue(gh, 4, registered, T0 + timedelta(minutes=1))["ledger"]
+    assert accepted == [(2, ts(0))]
+    for _ in range(2):
+        result = run_issue(gh, 4, registered, T0 + timedelta(minutes=1))
+        assert "halted" not in result, result
+        assert result["ledger"] == accepted
+
+
+@pytest.mark.parametrize("fault", ["edited", "missing"])
+def test_integrity_fault_with_rejected_record(fault: str) -> None:
+    gh = fake(replace(msg(1, "claude", 1, 1), app_id=None), msg(2, "claude", 1, 1))
+    result = run(gh)
+    rejected = result["rejected"]
+    assert isinstance(rejected, dict) and 1 in rejected
+    assert result["ledger"] == [(2, ts(0))]
+    if fault == "edited":
+        gh.update_comment(2, msg(2, "claude", 1, 1).body + "changed")
+    else:
+        gh.store[4] = [c for c in gh.store[4] if c.id != 2]
+    assert run(gh).get("halted") == "ledger integrity fault"
