@@ -180,10 +180,11 @@ def find_board(comments: list[Comment], board_app_id: int = 15368) -> tuple[Comm
 class Verdict:
     board: Board
     next_agent: str | None
-    status: str  # running | stalled | paused | done
+    status: str  # running | stalled | paused | done | halted
+    halt_reason: str | None = None
 
     def labels(self) -> list[str]:
-        if self.status in ("done", "paused"):
+        if self.status in ("done", "paused", "halted"):
             return [f"status:{self.status}"]
         return [f"status:{self.status}", f"turn:{self.next_agent}"]
 
@@ -225,7 +226,7 @@ def arbitrate(plan: Plan, policy: Policy, comments: list[Comment], old: Board,
                   dict(old.identities), old.identity_migrated)
     if stopped:
         nxt = plan.order[len(board.ledger)] if len(board.ledger) < len(plan.order) else None
-        return Verdict(board, nxt, "paused")
+        return Verdict(board, nxt, "paused" if nxt is not None else "done")
     last_id = board.ledger[-1][0] if board.ledger else 0
     for c in sorted({c.id: c for c in comments}.values(), key=lambda c: c.id):
         if c.author == BOT or c.id <= last_id or c.id in board.rejected:
@@ -271,6 +272,7 @@ def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
              "identity_migrated": v.board.identity_migrated}
     accepted = {cid for cid, _ in v.board.ledger}
     head = {"done": "已结束", "paused": "已暂停（ai-nexus:stop）",
+            "halted": f"已停机（{_md(v.halt_reason or 'unknown')}）",
             "stalled": f"超时未发言，等待 {v.next_agent}",
             "running": f"轮到 {v.next_agent}"}[v.status]
     rows = []
@@ -329,6 +331,32 @@ def render_board(plan: Plan, v: Verdict, comments: list[Comment]) -> str:
 # ---- one issue --------------------------------------------------------------
 def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dict[str, object]:
     info = gh.issue_info(issue)
+    def halt(reason: str, comments: list[Comment]) -> dict[str, object]:
+        # Labels are the participants' authority; attempt them even if the board is broken.
+        errors: list[str] = []
+        try:
+            gh.set_managed_labels(issue, Verdict(Board(), None, "halted", reason).labels())
+        except Exception:
+            errors.append("labels")
+        for c in comments:
+            if (c.author != BOT or c.app_id != policy.board_app_id
+                    or not c.body.startswith(BOARD_MARK)):
+                continue
+            lines = c.body.splitlines()
+            headline = f"**仲裁状态板**：已停机（{_md(reason)}）"
+            if len(lines) > 1 and lines[1].startswith("**仲裁状态板"):
+                lines[1] = headline
+            else:
+                lines.insert(1, headline)
+            try:
+                gh.update_comment(c.id, "\n".join(lines) + "\n")
+            except Exception:
+                errors.append("board")
+        result: dict[str, object] = {"issue": issue, "halted": reason}
+        if errors:
+            result["halt_write_failed"] = errors
+        return result
+
     if info.state != "open":
         return {"issue": issue, "skipped": "closed"}
     try:
@@ -336,6 +364,10 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
     except PlanError as e:
         return {"issue": issue, "skipped": f"invalid plan: {e}"}
     if plan is None:
+        comments = gh.comments(issue)
+        if any(c.author == BOT and c.app_id == policy.board_app_id and
+               c.body.startswith(BOARD_MARK) for c in comments):
+            return halt("plan block missing", comments)
         return {"issue": issue, "skipped": "no ai-nexus-plan block"}
     if info.author not in policy.trusted_authors:
         return {"issue": issue, "skipped": f"issue author {info.author} is not trusted"}
@@ -344,22 +376,22 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
     unique: dict[int, Comment] = {}
     for c in comments:
         if c.id in unique and unique[c.id] != c:
-            return {"issue": issue, "halted": "conflicting comment ID"}
+            return halt("conflicting comment ID", comments)
         unique[c.id] = c
     comments = sorted(unique.values(), key=lambda c: c.id)
     boards = [c for c in comments if c.author == BOT and c.body.startswith(BOARD_MARK)]
     if len(boards) > 1:
-        return {"issue": issue, "halted": "multiple boards"}
+        return halt("multiple boards", comments)
     try:
         board_comment, old = find_board(comments, policy.board_app_id)
     except (ValueError, TypeError, KeyError):
-        return {"issue": issue, "halted": "invalid board"}
+        return halt("invalid board", comments)
     if boards and board_comment is None:
-        return {"issue": issue, "halted": "invalid board"}
+        return halt("invalid board", comments)
     if (board_comment is not None and (old.plan_hash is not None or old.plan_version is not None)
             and (old.plan_hash != plan.digest() or type(old.plan_version) is not int
                  or old.plan_version != PROTOCOL)):
-        return {"issue": issue, "halted": "plan mismatch"}
+        return halt("plan mismatch", comments)
     migrated = board_comment is not None and old.plan_hash is None and old.plan_version is None
     old.plan_hash, old.plan_version = plan.digest(), PROTOCOL
     old.plan_migrated = old.plan_migrated or migrated
@@ -369,7 +401,7 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         expected = {"status:done"} if len(rebuilt.board.ledger) >= len(plan.order) else {
             "status:running", f"turn:{rebuilt.next_agent}"}
         if managed and rebuilt.board.ledger and managed <= expected:
-            return {"issue": issue, "halted": "board missing"}
+            return halt("board missing", comments)
     else:
         by_id = {c.id: c for c in comments}
         surviving = [cid for cid, _ in old.ledger if cid in by_id]
@@ -387,14 +419,12 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if mismatch or (missing and not surviving):
             # Preserve frozen rows when an accepted comment loses its metadata.
             if mismatch:
-                frozen = Verdict(old, plan.order[len(old.ledger)]
-                                 if len(old.ledger) < len(plan.order) else None,
-                                 "running" if len(old.ledger) < len(plan.order) else "done")
+                frozen = Verdict(old, None, "halted", "ledger integrity fault")
                 try:
                     gh.update_comment(board_comment.id, render_board(plan, frozen, comments))
                 except Exception:
-                    return {"issue": issue, "halted": "board update failed"}
-            return {"issue": issue, "halted": "ledger integrity fault"}
+                    return halt("board update failed", comments)
+            return halt("ledger integrity fault", gh.comments(issue))
     # Upgrade legacy boards with hashes for accepted comments that still exist.
     by_id = {c.id: c for c in comments}
     for cid, _ in old.ledger:
@@ -420,7 +450,7 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
         if managed != set(labels):
             gh.set_managed_labels(issue, labels)
     except Exception:
-        return {"issue": issue, "halted": "write failed"}
+        return halt("write failed", gh.comments(issue))
     return {
         "issue": issue,
         "migration": ("current plan recorded; prior changes cannot be proven absent; "

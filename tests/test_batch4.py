@@ -20,7 +20,7 @@ def test_pause_freezes_and_resumes() -> None:
     assert run(gh)['ledger'] == [(1, ts(0))]
     full = judge([msg(i + 1, a, r, s) for i, (a, r, s) in enumerate([
         ('claude', 1, 1), ('chatgpt', 1, 2), ('claude', 2, 1), ('chatgpt', 2, 2)])]).board
-    assert judge([], full, stopped=True).status == 'paused'
+    assert judge([], full, stopped=True).status == 'done'
     assert judge([], full).status == 'done'
 
 
@@ -67,9 +67,9 @@ def test_bad_order(order: object) -> None:
 ])
 def test_invalid_board_halts(state: dict[str, object]) -> None:
     gh = fake(Comment(100, BOARD_MARK + ' ' + json.dumps(state) + ' -->', BOT, None, ts(0), 15368))
-    before = gh.comments(4)
     assert run(gh).get('halted') == 'invalid board'
-    assert gh.comments(4) == before and not gh.labels
+    assert gh.labels[4] == {'status:halted'}
+    assert 'invalid board' in gh.comments(4)[0].body
 
 
 def test_original_identity_and_edit_evidence() -> None:

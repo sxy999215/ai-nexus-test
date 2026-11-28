@@ -265,10 +265,9 @@ def test_integrity_fault_stops_before_accepting_new_message(fault: str) -> None:
     else:
         gh.store[4].append(Comment(2000, board.body, BOT, None, ts(1), 15368))
     gh.store[4].append(msg(2, 'chatgpt', 1, 2))
-    labels = set(gh.labels[4])
     result = run(gh)
     assert result.get('halted')
-    assert gh.labels[4] == labels
+    assert gh.labels[4] == {'status:halted'}
     assert not any('已计入 2/' in c.body for c in board_comments(gh))
 
 
@@ -290,3 +289,32 @@ def test_conflicting_duplicate_comment_halts() -> None:
     a = msg(1, 'claude', 1, 1)
     gh = fake(a, Comment(a.id, 'different', a.author, a.app, a.created_at))
     assert run(gh).get('halted')
+
+
+def test_integrity_halt_is_visible() -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    gh.update_comment(1, msg(1, 'claude', 1, 1).body + ' edited')
+    assert run(gh).get('halted') == 'ledger integrity fault'
+    assert gh.labels[4] == {'status:halted'}
+    assert not any(label.startswith('turn:') for label in gh.labels[4])
+    headline = board_comments(gh)[0].body.splitlines()[1]
+    assert 'ledger integrity fault' in headline and '轮到' not in headline
+
+
+def test_deleted_plan_halt_is_visible() -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    gh.bodies[4] = 'no plan'
+    assert run(gh).get('halted') == 'plan block missing'
+    assert gh.labels[4] == {'status:halted'}
+    assert not any(label.startswith('turn:') for label in gh.labels[4])
+    assert 'plan block missing' in board_comments(gh)[0].body.splitlines()[1]
+
+
+def test_done_stays_done_when_stopped() -> None:
+    gh = fake(*(msg(i, a, r, s) for i, (a, r, s) in enumerate(SLOTS, 1)))
+    assert run(gh)['labels'] == ['status:done']
+    gh.labels[4].add(STOP_LABEL)
+    assert run(gh)['labels'] == ['status:done']
+    assert gh.labels[4] == {'status:done', STOP_LABEL}
