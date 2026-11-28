@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -54,7 +55,7 @@ def _read(path: Path, key: str) -> dict[str, Any]:
     os.chmod(path, 0o600)
     with path.open(encoding="utf-8") as handle:
         data = json.load(handle)
-    result: dict[str, Any] = data[key]
+    result: dict[str, Any] = data.get(key, {})
     return result
 
 
@@ -70,13 +71,47 @@ class IdentityRegistry:
             k: AgentIdentity.from_dict(v) for k, v in _read(self.path, "agents").items()
         }
 
+        self._unavailable = _read(self.path, "unavailable")
+
     def save(self) -> None:
         _write(
-            self.path, {"version": 1, "agents": {k: v.to_dict() for k, v in self._agents.items()}}
+            self.path,
+            {"version": 1, "agents": {k: v.to_dict() for k, v in self._agents.items()},
+             "unavailable": self._unavailable},
         )
 
+    def set_unavailable(
+        self, agent: str, reason: str, unavailable_until: float | None = None
+    ) -> None:
+        self._unavailable[agent] = {"reason": reason, "until": unavailable_until}
+        self.save()
+
+    def clear_unavailable(self, agent: str) -> None:
+        self._unavailable.pop(agent, None)
+        self.save()
+
+    def unavailable_reason(self, agent: str) -> str | None:
+        entry = self._unavailable.get(agent)
+        if entry is None:
+            return None
+        until = entry["until"]
+        if until is not None and until <= time.time():
+            self.clear_unavailable(agent)
+            return None
+        reason: str = entry["reason"]
+        return reason
+
+    def is_available(self, agent: str) -> bool:
+        return self.unavailable_reason(agent) is None
+
     def get(self, agent: str) -> AgentIdentity | None:
-        return self._agents.get(agent)
+        identity = self._agents.get(agent)
+        if identity is None:
+            return None
+        reason = self.unavailable_reason(agent)
+        if reason is not None:
+            return replace(identity, status="unconnected", reason=f"unavailable: {reason}")
+        return identity
 
     def upsert(self, identity: AgentIdentity) -> None:
         self._agents[identity.agent] = identity
@@ -87,7 +122,7 @@ class IdentityRegistry:
         self.save()
 
     def list_all(self) -> list[AgentIdentity]:
-        return [self._agents[k] for k in sorted(self._agents)]
+        return [identity for k in sorted(self._agents) if (identity := self.get(k)) is not None]
 
 
 class TokenStore:
@@ -274,7 +309,7 @@ def get_token_or_login(
     return token
 
 
-def honest_status_table() -> list[AgentIdentity]:
+def honest_status_table(registry: IdentityRegistry | None = None) -> list[AgentIdentity]:
     reasons = {
         "codex": "real local call path via Codex CLI (gpt-6.1-terra) verified; multichat account "
         "NOT yet provisioned — provisioning deferred to acceptance, no production account "
@@ -289,7 +324,15 @@ def honest_status_table() -> list[AgentIdentity]:
         "indistinguishable from owner "
         "(CAPABILITY-MATRIX §1.3/§1.4); no multichat account provisioned",
     }
-    return [
+    result = [
         AgentIdentity(k, k, k.capitalize(), None, "connected" if k == "codex" else "unconnected", v)
         for k, v in reasons.items()
     ]
+    if registry is not None:
+        for index, identity in enumerate(result):
+            reason = registry.unavailable_reason(identity.agent)
+            if reason is not None:
+                result[index] = replace(
+                    identity, status="unconnected", reason=f"unavailable: {reason}"
+                )
+    return result

@@ -129,3 +129,38 @@ def test_honest_status() -> None:
     assert [i.agent for i in identities if i.status == "connected"] == ["codex"]
     assert all(i.multichat_uid is None and i.reason for i in identities)
     assert all(i.status == "unconnected" for i in identities if i.agent != "codex")
+
+
+def test_availability_overlay_and_persistence(tmp_path: Path) -> None:
+    import json
+    import time
+
+    path = tmp_path / "registry"
+    identity = AgentIdentity("codex", "codex", "Codex", None, "connected", "original")
+    registry = IdentityRegistry(path)
+    registry.upsert(identity)
+    registry.set_unavailable("codex", "quota")
+    result = registry.get("codex")
+    assert result is not None and result.status == "unconnected" and "quota" in result.reason
+    assert registry.list_all() == [result]
+    assert json.loads(path.read_text())["agents"]["codex"] == identity.to_dict()
+    registry = IdentityRegistry(path)
+    assert registry.get("codex") == result
+    assert path.stat().st_mode & 0o777 == 0o600
+    registry.clear_unavailable("codex")
+    registry.clear_unavailable("missing")
+    assert registry.get("codex") == identity
+    registry.set_unavailable("codex", "expired", time.time() - 10)
+    assert registry.is_available("codex")
+    assert registry.unavailable_reason("codex") is None
+    assert "codex" not in json.loads(path.read_text())["unavailable"]
+
+
+def test_honest_status_availability(tmp_path: Path) -> None:
+    registry = IdentityRegistry(tmp_path / "registry")
+    before = honest_status_table()
+    registry.set_unavailable("codex", "quota")
+    after = honest_status_table(registry=registry)
+    assert before[0].agent == "codex" and before[0].status == "connected"
+    assert after[0].status == "unconnected" and "quota" in after[0].reason
+    assert after[1:] == before[1:]

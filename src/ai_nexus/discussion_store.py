@@ -30,6 +30,43 @@ class DiscussionStore:
             "comment_id INTEGER NOT NULL, posted_at REAL NOT NULL)"
         )
 
+        self.db.execute(
+            "CREATE TABLE IF NOT EXISTS agent_availability (agent TEXT PRIMARY KEY, "
+            "reason TEXT NOT NULL, unavailable_until REAL, updated_at REAL NOT NULL)"
+        )
+
+    def set_agent_unavailable(
+        self, agent: str, reason: str, unavailable_until: float | None = None
+    ) -> None:
+        if not isinstance(agent, str) or not agent:
+            raise ValueError("agent must be a nonempty string")
+        if not isinstance(reason, str):
+            raise ValueError("reason must be a string")
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute(
+                "INSERT OR REPLACE INTO agent_availability VALUES (?, ?, ?, ?)",
+                (agent, reason, unavailable_until, time.time()),
+            )
+
+    def clear_agent_unavailable(self, agent: str) -> None:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            self.db.execute("DELETE FROM agent_availability WHERE agent=?", (agent,))
+
+    def is_agent_available(self, agent: str) -> bool:
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute(
+                "SELECT unavailable_until FROM agent_availability WHERE agent=?", (agent,)
+            ).fetchone()
+            if row is None:
+                return True
+            if row[0] is None or row[0] > time.time():
+                return False
+            self.db.execute("DELETE FROM agent_availability WHERE agent=?", (agent,))
+            return True
+
     def save_discussion(self, state: dict[str, Any]) -> None:
         disc_id = state.get("disc_id")
         if not isinstance(disc_id, str) or not disc_id:

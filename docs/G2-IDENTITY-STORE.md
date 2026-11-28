@@ -23,3 +23,18 @@
 DiscussionStore 使用 SQLite WAL、synchronous=FULL 和单事务提交；posted 表为幂等去重账本。状态形如 `{"disc_id": "id", "order": ["claude", "chatgpt"], "max_rounds": 2, "completed": [{"round": 1, "step": 1, "agent": "claude"}]}`。`posted` 可作为 `completed` 的别名，`max_rounds` 默认为 2。仅 active 讨论按轮次 1 到 max_rounds、每轮按 order 的 1 起始位置枚举，返回首个未完成的 (round, step, agent)；无讨论、非 active、空顺序、非正轮数或全部完成均返回 None。
 
 未解决：Muse 无独立身份；ChatGPT 定时写路径未实测；Claude 额度耗尽；schedule 实测暂缓。
+
+## 节点可用状态
+
+调度器（③ 线）在额度耗尽或持续失败时调用
+`DiscussionStore.set_agent_unavailable` 标记节点，恢复后调用 `clear_agent_unavailable`。
+`DiscussionStore` 的 `agent_availability` 表是调度器的判断依据，状态重启后仍有效，
+并可指定恢复时间。`IdentityRegistry` 的 `unavailable` 节仅用于状态表展示；
+调用方须同时标记两处，保持语义一致。
+
+`unavailable_until` 是 Unix 时间戳，过期后视为自动恢复，并在读取时懒删除；
+为 `None` 时保持不可用，直到显式清除。
+
+尚未解决：⑤ 线复现测试 `test_quota_exhaustion_marks_node_unavailable` 断言
+G1 Store 有 `mark_unavailable` 属性，与本线约定的 DiscussionStore 方法名不一致。
+是否给 Store 加别名或修改复现测试由协调员在合入时决定；本线不修改 store.py 或该测试。

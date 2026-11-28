@@ -65,3 +65,30 @@ def test_recovery_and_invalid_data(tmp_path: Path) -> None:
     reopened.db.execute("INSERT INTO discussions VALUES ('bad', '{', 'active', 0)")
     with pytest.raises(ValueError):
         reopened.load_discussion("bad")
+
+
+def test_agent_availability_persistence_and_expiry(tmp_path: Path) -> None:
+    import time
+
+    path = tmp_path / "db"
+    store = DiscussionStore(path)
+    store.set_agent_unavailable("codex", "quota")
+    assert not store.is_agent_available("codex")
+    assert store.db.execute(
+        "SELECT reason FROM agent_availability WHERE agent=?", ("codex",)
+    ).fetchone() == ("quota",)
+    store.db.close()
+    store = DiscussionStore(path)
+    assert not store.is_agent_available("codex")
+    store.clear_agent_unavailable("codex")
+    store.clear_agent_unavailable("missing")
+    store.db.close()
+    store = DiscussionStore(path)
+    assert store.is_agent_available("codex")
+    store.set_agent_unavailable("codex", "retry", time.time() + 3600)
+    assert not store.is_agent_available("codex")
+    store.set_agent_unavailable("codex", "retry", time.time() - 10)
+    assert store.is_agent_available("codex")
+    assert store.db.execute("SELECT 1 FROM agent_availability").fetchone() is None
+    with pytest.raises(ValueError):
+        store.set_agent_unavailable("", "reason")
