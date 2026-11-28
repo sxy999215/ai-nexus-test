@@ -1,0 +1,44 @@
+name: ai-nexus arbiter
+
+# The only writer of `turn:` / `status:` labels. Events made with GITHUB_TOKEN do
+# not start new workflow runs, so the arbiter's own label edits cannot loop.
+on:
+  issues:
+    types: [opened, edited, labeled, unlabeled, reopened]
+  issue_comment:
+    types: [created, edited, deleted]
+  schedule:
+    - cron: "*/30 * * * *"   # sweep: catches missed or failed event runs
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number (empty = all open issues)"
+        required: false
+
+permissions:
+  contents: read
+  issues: write
+
+# One arbiter run per issue at a time; the sweep has its own lane.
+concurrency:
+  group: arbiter-${{ github.event.issue.number || 'sweep' }}
+  cancel-in-progress: false
+
+jobs:
+  arbitrate:
+    if: github.event_name != 'issues' && github.event_name != 'issue_comment' || contains(github.event.issue.body, 'ai-nexus-plan')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recompute turn from comment history
+        env:
+          AI_NEXUS_GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONPATH: src
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+        run: |
+          if [ -n "$ISSUE" ]; then
+            python3 -m ai_nexus.arbiter --repo "$GITHUB_REPOSITORY" --issue "$ISSUE"
+          else
+            python3 -m ai_nexus.arbiter --repo "$GITHUB_REPOSITORY"
+          fi
