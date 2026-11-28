@@ -241,3 +241,44 @@ def test_board_still_lists_an_accepted_comment_after_its_metadata_is_edited_away
     run(gh)
     body = board_comments(gh)[0].body
     assert "| 1 | （元数据已被编辑删除） | owner | — | ✅ 计入 |" in body
+
+@pytest.mark.parametrize('fault', ['missing', 'edited', 'metadata', 'board_edit', 'duplicate'])
+def test_integrity_fault_stops_before_accepting_new_message(fault: str) -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    board = board_comments(gh)[0]
+    if fault == 'missing':
+        gh.store[4] = [c for c in gh.store[4] if c.id != 1]
+    elif fault in ('edited', 'metadata'):
+        changed = 'changed' if fault == 'metadata' else msg(1, 'claude', 1, 1).body + 'changed'
+        gh.update_comment(1, changed)
+    elif fault == 'board_edit':
+        gh.update_comment(board.id, board.body.replace('"ledger": [[1,', '"ledger": [[99,'))
+    else:
+        gh.store[4].append(Comment(2000, board.body, BOT, None, ts(1)))
+    gh.store[4].append(msg(2, 'chatgpt', 1, 2))
+    labels = set(gh.labels[4])
+    result = run(gh)
+    assert result.get('halted')
+    assert gh.labels[4] == labels
+    assert not any('已计入 2/' in c.body for c in board_comments(gh))
+
+
+def test_deleted_board_with_managed_labels_halts() -> None:
+    gh = fake(msg(1, 'claude', 1, 1))
+    run(gh)
+    gh.store[4] = [c for c in gh.store[4] if c.author != BOT]
+    assert run(gh).get('halted')
+    assert not board_comments(gh)
+
+
+def test_out_of_order_and_duplicate_history_is_deterministic() -> None:
+    a, b = msg(1, 'claude', 1, 1), msg(2, 'chatgpt', 1, 2)
+    gh = fake(b, a, a)
+    assert run(gh)['ledger'] == [(1, ts(0)), (2, ts(0))]
+
+
+def test_conflicting_duplicate_comment_halts() -> None:
+    a = msg(1, 'claude', 1, 1)
+    gh = fake(a, Comment(a.id, 'different', a.author, a.app, a.created_at))
+    assert run(gh).get('halted')
