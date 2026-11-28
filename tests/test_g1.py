@@ -8,7 +8,7 @@ import pytest
 
 from ai_nexus.github_port import Comment, FakeGitHub
 from ai_nexus.protocol import Meta, make_msg_id, parse_meta, render_comment
-from ai_nexus.runner import TickResult, tick
+from ai_nexus.runner import TickResult, desired_labels, tick
 from ai_nexus.store import StaleLease, Store
 from ai_nexus.workflow import two_muse_plan
 
@@ -34,7 +34,8 @@ class RecordingModel:
 
 
 @pytest.fixture
-def env(tmp_path):  # type: ignore[no-untyped-def]
+def env(tmp_path, monkeypatch):  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("AI_NEXUS_LEGACY_RUNNER", "1")
     store = Store(tmp_path / "nexus.db")
     gh = FakeGitHub(bodies={ISSUE: "测试问题：比较 A 与 B"})
     clock = Clock()
@@ -74,7 +75,7 @@ def test_full_two_round_loop(env) -> None:  # type: ignore[no-untyped-def]
     assert store.task("task-001")["state"] == "COMPLETED"
     assert len(gh.comments(ISSUE)) == 4
     assert len(model.calls) == 4
-    assert gh.labels[ISSUE] == {"status:done"}
+    assert ISSUE not in gh.labels
     # finished: every further wake-up is idle and calls no model
     assert run(env, "muse-a") == [] and run(env, "muse-b") == []
     assert len(model.calls) == 4
@@ -102,9 +103,10 @@ def test_comment_metadata_chain(env) -> None:  # type: ignore[no-untyped-def]
 
 
 def test_labels_follow_turn(env) -> None:  # type: ignore[no-untyped-def]
-    _, gh, _, _, _ = env
+    store, gh, _, _, _ = env
     run(env, "muse-a")
-    assert gh.labels[ISSUE] == {"status:running", "turn:muse-b"}
+    assert ISSUE not in gh.labels
+    assert desired_labels(store, "task-001") == ["status:running", "turn:muse-b"]
 
 
 # ---- leases and concurrency -------------------------------------------

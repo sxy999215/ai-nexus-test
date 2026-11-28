@@ -8,7 +8,8 @@ from ai_nexus.cli import main
 from ai_nexus.protocol import parse_meta
 
 
-def test_cli_full_loop_and_recovery(tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+def test_cli_full_loop_and_recovery(tmp_path, capsys, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("AI_NEXUS_LEGACY_RUNNER", "1")
     db = str(tmp_path / "n.db")
     comments: list[dict[str, object]] = []
     cfile = tmp_path / "c.json"
@@ -38,7 +39,7 @@ def test_cli_full_loop_and_recovery(tmp_path, capsys) -> None:  # type: ignore[n
         comments.append({"id": cid, "body": rendered, "author": "bot"})
         out = json.loads(cli("published", "--task", "t1", "--lease", lease["lease"],
                              "--comment-id", str(cid)))
-    assert out == {"next": None, "labels": ["status:done"]}
+    assert out == {"next": None}
     st = json.loads(cli("status", "--task", "t1"))
     assert st["task"]["state"] == "COMPLETED"
     assert json.loads(cli("claim", "--task", "t1", "--agent", "muse-a",
