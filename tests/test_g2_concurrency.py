@@ -1,10 +1,12 @@
 """对基线实际路径的隔离测试；不代表群桥接已存在。"""
+import time
 from pathlib import Path
 from datetime import timedelta
 
 import pytest
 
 from ai_nexus.arbiter import Board, arbitrate
+from ai_nexus.discussion_store import DiscussionStore
 from ai_nexus.github_port import FakeGitHub
 from ai_nexus.store import Store, StaleLease
 from ai_nexus.wake import WakeRunner
@@ -131,8 +133,17 @@ def test_quota_exhaustion_does_not_post_or_block_other_task() -> None:
     assert run(second, gen)["posted"] is True
 
 
-@pytest.mark.xfail(strict=True, reason="基线无额度不可用持久标记")
-def test_quota_exhaustion_marks_node_unavailable() -> None:
-    # 缺口：额度耗尽后应有持久的“不可用”记录，供调度跳过该节点；
-    # 基线 Store/arbiter 均无此字段或方法，本测试只标记缺口。
-    assert hasattr(Store, "mark_unavailable")
+def test_quota_exhaustion_marks_node_unavailable(tmp_path: Path) -> None:
+    # M2 已落地（G2 ④线 DiscussionStore）：额度耗尽后有持久的“不可用”
+    # 记录供调度跳过该节点；重启（重开 DB）后仍有效，过期自动恢复。
+    # 原复现断言的是 G1 Store.mark_unavailable——该接口不存在，正确接口
+    # 是 DiscussionStore.set_agent_unavailable（任务书约定），故改断言于此。
+    store = DiscussionStore(tmp_path / "g2.db")
+    assert store.is_agent_available("codex") is True
+    store.set_agent_unavailable("codex", "quota")
+    assert store.is_agent_available("codex") is False
+    assert DiscussionStore(tmp_path / "g2.db").is_agent_available("codex") is False
+    store.clear_agent_unavailable("codex")
+    assert store.is_agent_available("codex") is True
+    store.set_agent_unavailable("codex", "quota", time.time() - 1)
+    assert store.is_agent_available("codex") is True
