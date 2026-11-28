@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -211,7 +212,8 @@ class Store:
             return lease
 
     def _guarded(self, lease: Lease, now: float, allowed: tuple[str, ...],
-                 to_state: str, detail: str, **fields: object) -> None:
+                 to_state: str, detail: str, *, on_success: Callable[[], None] | None = None,
+                 **fields: object) -> None:
         sets = ", ".join([f"{k}=?" for k in fields] + ["state=?"])
         params = [*fields.values(), to_state, lease.task_id, lease.seq,
                   lease.lease_id, now]
@@ -230,6 +232,8 @@ class Store:
                           f"REJECTED stale lease={lease.lease_id} want={to_state}")
                 raise StaleLease(f"lease {lease.lease_id} rejected for {to_state}")
             self._log(now, lease.task_id, lease.seq, row["state"], to_state, detail)
+            if on_success is not None:
+                on_success()
 
     def load_lease(self, task_id: str, lease_id: str) -> Lease:
         """Rebuild a lease held by this executor (for the step-by-step CLI)."""
@@ -243,7 +247,7 @@ class Store:
                           now: float) -> None:
         """A comment with this step's msg_id already exists: adopt it, no model call."""
         step = self.step(lease.task_id, lease.seq)
-        with self.db:
+        def insert_message() -> None:
             self.db.execute(
                 "INSERT OR IGNORE INTO messages(msg_id, github_comment_id, origin, task_id)"
                 " VALUES (?,?,?,?)",
@@ -251,7 +255,8 @@ class Store:
             )
         self._guarded(lease, now, LEASED_STATES, "PUBLISHED",
                       f"recovered existing comment_id={comment_id}",
-                      comment_id=comment_id, result_text=step.result_text or text)
+                      on_success=insert_message, comment_id=comment_id,
+                      result_text=step.result_text or text)
 
     def heartbeat(self, lease: Lease, now: float, ttl: float = 300.0) -> Lease:
         state = self.step(lease.task_id, lease.seq).state
@@ -272,24 +277,38 @@ class Store:
     def mark_published(self, lease: Lease, comment_id: int, now: float,
                        origin: str = "github") -> None:
         step = self.step(lease.task_id, lease.seq)
-        with self.db:
+        def insert_message() -> None:
             self.db.execute(
                 "INSERT OR IGNORE INTO messages(msg_id, github_comment_id, origin, task_id)"
                 " VALUES (?,?,?,?)",
                 (step.msg_id, comment_id, origin, lease.task_id),
             )
         self._guarded(lease, now, ("RESULT_SAVED", "UNKNOWN"), "PUBLISHED",
-                      f"comment_id={comment_id}", comment_id=comment_id)
+                      f"comment_id={comment_id}", on_success=insert_message, comment_id=comment_id)
 
     def handoff(self, lease: Lease, now: float) -> str | None:
         """Finish the step. Returns the next agent, or None when the task completed."""
-        self._guarded(lease, now, ("PUBLISHED",), "HANDOFF", "handoff",
-                      lease_id=None, lease_expires_at=None)
-        nxt = self.current_step(lease.task_id)
-        if nxt is None:
-            self.set_task_state(lease.task_id, "COMPLETED", now, "all steps handed off")
-            return None
-        return nxt.agent
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            row = self.db.execute("SELECT state FROM steps WHERE task_id=? AND seq=?",
+                                  (lease.task_id, lease.seq)).fetchone()
+            cur = self.db.execute(
+                "UPDATE steps SET state='HANDOFF', lease_id=NULL, lease_expires_at=NULL"
+                " WHERE task_id=? AND seq=? AND lease_id=? AND lease_expires_at>?"
+                " AND state IN (?)", (lease.task_id, lease.seq, lease.lease_id, now, "PUBLISHED"))
+            if cur.rowcount != 1:
+                self._log(now, lease.task_id, lease.seq, row["state"], None,
+                          f"REJECTED stale lease={lease.lease_id} want=HANDOFF")
+                raise StaleLease(f"lease {lease.lease_id} rejected for HANDOFF")
+            self._log(now, lease.task_id, lease.seq, row["state"], "HANDOFF", "handoff")
+            nxt = self._current_row(lease.task_id)
+            if nxt is None:
+                old = self.task(lease.task_id)["state"]
+                self.db.execute("UPDATE tasks SET state=?, updated_at=? WHERE task_id=?",
+                                ("COMPLETED", now, lease.task_id))
+                self._log(now, lease.task_id, None, old, "COMPLETED", "all steps handed off")
+                return None
+            return str(nxt["agent"])
 
     def release_unknown(self, lease: Lease, now: float) -> None:
         """Leave an UNKNOWN step for a human; nobody re-calls the model on their own."""

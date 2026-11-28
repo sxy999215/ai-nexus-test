@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .github_port import Comment
 from .protocol import strip_meta
-from .runner import build_context, comment_for, desired_labels, find_posted
+from .runner import _require_legacy_enabled, build_context, comment_for, find_posted
 from .store import Store
 from .workflow import two_muse_plan
 
@@ -50,6 +50,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agents", default="muse-a,muse-b", help="two agents, comma separated")
     a = ap.parse_args(argv)
 
+    if a.cmd in {"init", "claim", "check", "context", "save", "render", "published"}:
+        try:
+            _require_legacy_enabled()
+        except RuntimeError as exc:
+            print(exc, file=sys.stderr)
+            return 2
+
     Path(a.db).parent.mkdir(parents=True, exist_ok=True)
     store = Store(a.db)
     now = time.time()
@@ -57,7 +64,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "init":
         first, second = a.agents.split(",")
         store.create_task(a.task, a.issue, two_muse_plan((first, second)), now)
-        _out({"task": a.task, "labels": desired_labels(store, a.task)})
+        _out({"task": a.task})
         return 0
     if a.cmd == "status":
         _out({
@@ -87,8 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         store.recover_published(lease, posted.id, strip_meta(posted.body), now)
         nxt = store.handoff(lease, now)
-        _out({"already_posted": True, "comment_id": posted.id, "next": nxt,
-              "labels": desired_labels(store, a.task)})
+        _out({"already_posted": True, "comment_id": posted.id, "next": nxt})
         return 0
     if a.cmd == "context":
         step = store.step(a.task, lease.seq)
@@ -107,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "published":
         store.mark_published(lease, a.comment_id, now)
         nxt = store.handoff(lease, now)
-        _out({"next": nxt, "labels": desired_labels(store, a.task)})
+        _out({"next": nxt})
         return 0
     print(f"unknown command {a.cmd}", file=sys.stderr)
     return 2

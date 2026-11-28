@@ -27,3 +27,5 @@
 | N4 容量和显示 | PARTIAL | `test_rejected_limits` 四例、`test_rejected_display_bounded_and_escaped`；完整 JSON 仍无界 |
 
 门禁：112 passed；ruff 通过；mypy strict 14 文件通过；`git diff --check` 通过。详情见 [报告](batch4/REPORT.md)。
+
+第 5 批：M3、M5 本地实现，待调度方审查；证据见 [报告](batch5/REPORT.md)。
