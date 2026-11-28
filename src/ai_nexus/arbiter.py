@@ -365,10 +365,7 @@ def run_issue(gh: ArbiterPort, issue: int, policy: Policy, now: datetime) -> dic
     old.plan_migrated = old.plan_migrated or migrated
     managed = {x for x in info.labels if x.startswith(("status:", "turn:"))}
     if board_comment is None:
-        rebuilt = arbitrate(plan, policy, comments, Board(), info.created_at, now, False, issue)
-        expected = {"status:done"} if len(rebuilt.board.ledger) >= len(plan.order) else {
-            "status:running", f"turn:{rebuilt.next_agent}"}
-        if managed and rebuilt.board.ledger and managed <= expected:
+        if managed:
             return {"issue": issue, "halted": "board missing"}
     else:
         by_id = {c.id: c for c in comments}
