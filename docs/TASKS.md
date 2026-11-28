@@ -28,4 +28,6 @@
 
 门禁：112 passed；ruff 通过；mypy strict 14 文件通过；`git diff --check` 通过。详情见 [报告](batch4/REPORT.md)。
 
-第 5 批：M3、M5 本地实现，待调度方审查；证据见 [报告](batch5/REPORT.md)。
+第 5 批：M3、M5 本地实现，第二阶段复核通过（PASS（本地））；证据见 `docs/batch5/REPORT.md`，复核见 `docs/REPORT-G1.2.md` 批 5 章节（发现 F-5–F-8，Low，不拦路）；真实模型攻击、真实 GitHub 并发未验证。
+
+门禁（第二阶段复核，基线 `fc85e44`，全量 `mypy --strict src tests`）：129 passed；ruff 通过；mypy strict 15 文件通过；`git diff --check` 通过。
