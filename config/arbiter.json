@@ -1,9 +1,16 @@
 {
-  "trusted_authors": ["sxy999215"],
-  "agents": ["claude", "chatgpt", "muse", "codex"],
   "agent_apps": {
-    "claude": "claude-github-mcp-connector",
     "chatgpt": "chatgpt-codex-connector"
   },
-  "note": "agent_apps 来自实测：Issue #4 状态板 comment 7237779255（2026-11-28 10:16 / 10:20 UTC）。未登记的 agent（muse、codex）暂不做应用校验，接入前须先实测再登记。"
+  "agents": [
+    "claude",
+    "chatgpt",
+    "muse",
+    "codex",
+    "gemini"
+  ],
+  "note": "agent_apps 来自实测：Issue #4 状态板 comment 7237779255（2026-11-28 10:16 / 10:20 UTC）。未登记的 agent（muse、codex）暂不做应用校验，接入前须先实测再登记。2026-11-29 改动：agents 加 gemini（不登记应用，与 codex 同等待遇，走 PAT）；agent_apps 删 claude——G2 实验改走我们自己的 2 分钟调度器＋PAT 发帖（店主 10:30 令），不再走 Claude 官方连接器，应用校验会把合法的 Claude 回帖判为代发而拒收。作者仍须是 sxy999215，元数据与轮次校验不变。",
+  "trusted_authors": [
+    "sxy999215"
+  ]
 }
