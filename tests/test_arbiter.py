@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, UTC
 
 import pytest
@@ -62,6 +63,29 @@ def test_bad_plans_are_refused(bad: str, why: str) -> None:
 
 def test_no_plan_block() -> None:
     assert parse_plan("ordinary issue mentioning ai-nexus-plan in prose", POLICY) is None
+
+
+def test_twenty_slot_order_parses() -> None:
+    # G3: 20 turns in one issue (10 rounds x 2 agents); the old cap was 12.
+    order = ["claude", "chatgpt"] * 10
+    body = (
+        "```ai-nexus-plan\n"
+        '{"protocol": 1, "task_id": "t20", "order": ' + json.dumps(order) + "}\n```"
+    )
+    plan = parse_plan(body, POLICY)
+    assert plan is not None
+    assert len(plan.order) == 20
+    assert plan.per_round == 2
+
+
+def test_twenty_five_slot_order_is_refused() -> None:
+    order = ["claude", "chatgpt"] * 12 + ["claude"]
+    body = (
+        "```ai-nexus-plan\n"
+        '{"protocol": 1, "task_id": "t25", "order": ' + json.dumps(order) + "}\n```"
+    )
+    with pytest.raises(PlanError, match="order"):
+        parse_plan(body, POLICY)
 
 
 # ---- turns ----------------------------------------------------------------

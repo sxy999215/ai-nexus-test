@@ -89,8 +89,8 @@ def parse_plan(issue_body: str, policy: Policy) -> Plan | None:
     task_id, order = d.get("task_id"), d.get("order")
     if not isinstance(task_id, str) or not _TASK_RE.match(task_id):
         raise PlanError("task_id must match [a-z0-9-], max 40 chars")
-    if not isinstance(order, list) or not 1 <= len(order) <= 12:
-        raise PlanError("order must be a list of 1..12 agents")
+    if not isinstance(order, list) or not 1 <= len(order) <= 24:
+        raise PlanError("order must be a list of 1..24 agents")
     unknown = [a for a in order if a not in policy.agents]
     if unknown:
         raise PlanError(f"unknown agents {unknown}")
