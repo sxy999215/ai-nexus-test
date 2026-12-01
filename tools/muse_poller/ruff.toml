@@ -1,0 +1,3 @@
+# 轮询器要在用户电脑上跑，保持 Python 3.8 兼容
+extend = "../../pyproject.toml"
+target-version = "py38"
