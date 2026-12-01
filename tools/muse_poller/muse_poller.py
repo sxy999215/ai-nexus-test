@@ -312,10 +312,11 @@ def _strip_marker(body: str) -> str:
     return MARKER_RE.sub("", body).strip()
 
 
-def reply_body(agent: dict[str, Any], trigger: dict[str, Any], output: str) -> str:
+def reply_body(agent: dict[str, Any], trigger: dict[str, Any], output: str,
+               via: str = "轮询器自动（muse_poller）") -> str:
     head = "<!-- muse-poller agent={} reply_to={} -->\n".format(agent["id"], trigger["key"])
     title = "**{}** 回复[这条评论]({})：\n\n".format(agent["name"], trigger["html_url"])
-    foot = "\n\n---\n触发方式：轮询器自动（muse_poller）"
+    foot = "\n\n---\n触发方式：" + via
     room = MAX_COMMENT_CHARS - len(head) - len(title) - len(foot) - 40
     if len(output) > room:
         output = output[:room] + "\n\n…（太长，已截断）"
@@ -363,7 +364,8 @@ def run_agent(agent: dict[str, Any], prompt: str, trigger: dict[str, Any]) -> tu
     except RuntimeError as e:
         return False, str(e)
     env = dict(os.environ)
-    env.pop("MUSE_POLLER_GITHUB_TOKEN", None)  # 不把轮询器的 token 交给 Muse
+    for name in TOKEN_ENV_NAMES:  # 不把轮询器的 GitHub token 交给 Muse
+        env.pop(name, None)
     env["MUSE_POLLER_COMMENT_URL"] = trigger["html_url"]
     env["MUSE_POLLER_COMMENT_ID"] = trigger["key"]
     env.setdefault("PYTHONIOENCODING", "utf-8")
