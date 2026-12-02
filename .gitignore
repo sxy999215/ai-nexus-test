@@ -6,3 +6,6 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+tools/muse_poller/muse_poller.json
+tools/muse_poller/muse_poller_state.json*
+tools/muse_poller/muse_poller.log
