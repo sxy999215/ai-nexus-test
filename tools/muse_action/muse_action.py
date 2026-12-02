@@ -2,7 +2,7 @@
 """GitHub Actions 里跑一次：把 PR 上的一条新评论交给 Meta Muse Code（muse exec），再把回答贴回 PR。
 
 由 .github/workflows/muse-reply.yml 调用。判断规则和轮询器（tools/muse_poller）共用：
-只理会可信账号、带 Claude 署名或 @Muse 的评论，跳过 Muse 自己的回复，一小时有上限。
+只理会白名单账号、写了「@Muse」的评论，跳过 Muse 自己的发言，一小时有上限。
 
 环境变量：
     MUSE_POLLER_GITHUB_TOKEN  发评论用（工作流传入自带的 GITHUB_TOKEN；不会交给 Muse）
@@ -28,6 +28,8 @@ DEFAULT_FLAGS = ("--approval-mode never --disable-write --disable-shell "
                  "--max-model-steps 20 --reasoning-effort medium")
 VIA = "GitHub Actions 自动（muse-reply 工作流）"
 BOT_AUTHORS = ["github-actions[bot]"]
+# Muse 手动发言时用的开头；这种评论是 Muse 自己说的，不再叫醒它
+MUSE_SELF_PREFIXES = ("【Muse】",)
 HEADER = (
     "你是 {name}。下面是 GitHub 仓库 {repo} 的 PR #{pr}（讨论室）里的新评论。"
     "你现在在 GitHub 的临时机器上只读运行：当前目录是这个 PR 分支的代码，你可以读，"
@@ -52,7 +54,8 @@ def make_cfg(repo: str, pr: int, flags: str, timeout: int, cwd: str | None,
         # 触发只认用户账号；上下文里也要带上 Muse 之前的回复（由 Actions 机器人账号发出）
         "trusted_authors": trusted,
         "context_authors": trusted + BOT_AUTHORS,
-        "trigger_keywords": [mp.CLAUDE_FOOTER, "@Muse"],
+        # 只认 @Muse：Claude 不写 @Muse 就不叫醒 Muse，免得两边互相叫醒
+        "trigger_keywords": ["@Muse"],
         "context_comments": 10,
         "max_replies_per_hour": max_per_hour,
         "agents": agents,
@@ -83,7 +86,7 @@ def handle(gh: Any, cfg: dict[str, Any], comment_id: int, runner: Any = mp.run_a
     if c is None:
         mp.log(f"找不到评论 {key}（可能已删除），不处理。")
         return 0
-    if not mp.is_trigger(c, cfg):
+    if c["body"].lstrip().startswith(MUSE_SELF_PREFIXES) or not mp.is_trigger(c, cfg):
         mp.log(f"评论 {key} 不需要 Muse 回复（作者或内容不符合规则）。")
         return 0
     used = replies_last_hour(history, time.time() if now is None else now)

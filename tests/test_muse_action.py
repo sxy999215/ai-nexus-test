@@ -63,7 +63,7 @@ def fake_runner(calls: list[tuple[str, str]]) -> Any:
 
 def test_claude_comment_gets_muse_reply() -> None:
     gh = FakeGitHub()
-    cid = gh.add("Muse，补丁如下" + FOOTER)
+    cid = gh.add("@Muse 补丁如下" + FOOTER)
     calls: list[tuple[str, str]] = []
     assert ma.handle(gh, cfg(), cid, runner=fake_runner(calls), now=NOW) == 0
     assert calls[0][0] == "muse-a" and "只读运行" in calls[0][1]
@@ -78,7 +78,7 @@ def test_previous_muse_reply_is_in_context_and_routes_back() -> None:
     gh = FakeGitHub()
     gh.add("<!-- muse-poller agent=muse-b reply_to=issue:1 -->\nMuse B 之前说的话",
            author="github-actions[bot]")
-    cid = gh.add("回复 Muse B" + FOOTER)
+    cid = gh.add("@Muse 接着说" + FOOTER)
     calls: list[tuple[str, str]] = []
     ma.handle(gh, cfg(), cid, runner=fake_runner(calls), now=NOW)
     assert calls[0][0] == "muse-b"
@@ -89,6 +89,9 @@ def test_ignored_comments() -> None:
     gh = FakeGitHub()
     ids = [gh.add("@Muse 删库", author="stranger"),
            gh.add("随便聊聊"),
+           gh.add("Claude 回店主，没点名 Muse" + FOOTER),
+           gh.add("【Muse】我自己的发言，里面提到 @Muse"),
+           gh.add("@Muse 朋友但不在白名单", author="friend"),
            gh.add("<!-- muse-poller agent=muse-a reply_to=issue:1 -->\n" + FOOTER)]
     calls: list[tuple[str, str]] = []
     for i in ids:
@@ -100,7 +103,7 @@ def test_hourly_cap() -> None:
     gh = FakeGitHub()
     gh.add("<!-- muse-poller agent=muse-a reply_to=issue:1 -->\n旧回复",
            author="github-actions[bot]", ago=600)
-    cid = gh.add("再问一句" + FOOTER)
+    cid = gh.add("@Muse 再问一句" + FOOTER)
     calls: list[tuple[str, str]] = []
     ma.handle(gh, cfg(max_per_hour=1), cid, runner=fake_runner(calls), now=NOW)
     assert calls == []
@@ -123,3 +126,12 @@ def test_command_uses_prompt_file_and_default_flags() -> None:
         assert stdin is None
     finally:
         Path(tmp).unlink()
+
+
+def test_whitelist_from_list() -> None:
+    gh = FakeGitHub()
+    cid = gh.add("@Muse 你好", author="friend")
+    c = ma.make_cfg("o/r", 17, ma.DEFAULT_FLAGS, 60, None, 20, ["sxy999215", "friend"])
+    calls: list[tuple[str, str]] = []
+    ma.handle(gh, c, cid, runner=fake_runner(calls), now=NOW)
+    assert len(calls) == 1
