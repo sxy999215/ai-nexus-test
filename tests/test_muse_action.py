@@ -91,6 +91,8 @@ def test_ignored_comments() -> None:
            gh.add("随便聊聊"),
            gh.add("Claude 回店主，没点名 Muse" + FOOTER),
            gh.add("【Muse】我自己的发言，里面提到 @Muse"),
+           gh.add("【小弟 Muse】我是小弟，@Muse 大哥你看下"),
+           gh.add("【大哥 Muse】我是大哥 @muse"),
            gh.add("@Muse 朋友但不在白名单", author="friend"),
            gh.add("<!-- muse-poller agent=muse-a reply_to=issue:1 -->\n" + FOOTER)]
     calls: list[tuple[str, str]] = []
@@ -135,3 +137,12 @@ def test_whitelist_from_list() -> None:
     calls: list[tuple[str, str]] = []
     ma.handle(gh, c, cid, runner=fake_runner(calls), now=NOW)
     assert len(calls) == 1
+
+
+def test_trigger_word_is_case_insensitive() -> None:
+    for word in ("@muse", "@MUSE", "@Muse"):
+        gh = FakeGitHub()
+        cid = gh.add(f"{word} 帮我看下")
+        calls: list[tuple[str, str]] = []
+        ma.handle(gh, cfg(), cid, runner=fake_runner(calls), now=NOW)
+        assert len(calls) == 1, word
